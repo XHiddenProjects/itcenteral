@@ -260,7 +260,7 @@ OD.routes.settings = { title: 'Settings', crumb: 'Administration', async render(
     p._rows = rows;
   } else if (ST === 'updates') {
     const s = await api('/settings');
-    p.innerHTML = `<div class="grid g2">${card('Update source', `<dl class="kv"><dt>Installed</dt><dd><b>v${esc(s.version)}</b></dd><dt>Install type</dt><dd>${esc(s.mode)}</dd></dl><div class="mt">${field('GitHub repository (owner/name)', 'repo', { value: s.update_repo, ph: 'your-org/itcenteral' })}${field('Access token (private repos only)', 'token', { type: 'password', ph: s.has_token ? '•••••• (unchanged)' : 'optional' })}${btn('Save', 'up-save', { cls: 'primary' })} ${btn('Check for updates', 'up-check', { icon: 'refresh' })}</div>`)}
+    p.innerHTML = `<div class="grid g2">${card('Update source', `<dl class="kv"><dt>Installed</dt><dd><b>v${esc(s.version)}</b></dd><dt>Install type</dt><dd>${esc(s.mode)}</dd></dl><div class="mt">${field('GitHub repository (owner/name)', 'repo', { value: s.update_repo, ph: 'XHiddenProjects/itcenteral' })}${field('Access token (private repos only)', 'token', { type: 'password', ph: s.has_token ? '•••••• (unchanged)' : 'optional' })}${btn('Save', 'up-save', { cls: 'primary' })} ${btn('Check for updates', 'up-check', { icon: 'refresh' })}</div>`)}
       ${card('Release', '<div id="up-out" class="muted">Click “Check for updates”.</div>')}</div>
       ${card('Self-service portal', `<p>Allow anyone who can reach this server to submit helpdesk tickets (rate limited, no login). Disabled by default.</p><label class="chk"><input type="checkbox" data-change="portal-toggle" ${s.portal_enabled ? 'checked' : ''}> Enable public ticket submission at <code>/portal.html</code></label>`)}`;
   } else if (ST === 'audit') {

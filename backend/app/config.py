@@ -6,7 +6,7 @@ from pathlib import Path
 from .version import __version__  # noqa: F401
 
 APP_NAME = "ITCenteral"
-GITHUB_REPO = os.getenv("ITCENTERAL_REPO", "your-org/itcenteral")  # owner/repo, editable in Settings -> Updates
+GITHUB_REPO = os.getenv("ITCENTERAL_REPO", "XHiddenProjects/itcenteral")  # owner/repo, editable in Settings -> Updates
 DATA_DIR = Path(os.getenv("ITCENTERAL_DATA", str(Path.home() / ".itcenteral")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 try:

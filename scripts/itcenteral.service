@@ -14,7 +14,7 @@ WorkingDirectory=/opt/itcenteral
 Environment=ITCENTERAL_DATA=/var/lib/itcenteral
 Environment=ITCENTERAL_HOST=127.0.0.1
 Environment=ITCENTERAL_PORT=8787
-Environment=ITCENTERAL_REPO=your-org/itcenteral
+Environment=ITCENTERAL_REPO=XHiddenProjects/itcenteral
 ExecStart=/opt/itcenteral/venv/bin/python /opt/itcenteral/backend/run.py
 StateDirectory=itcenteral
 Restart=on-failure

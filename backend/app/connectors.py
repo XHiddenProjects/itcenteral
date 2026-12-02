@@ -10,11 +10,12 @@ from dataclasses import dataclass
 import paramiko
 
 from . import db, network, security
+from .errors import PublicError
 
 logger = logging.getLogger("itcenteral.connectors")
 
 
-class ConnectError(Exception):
+class ConnectError(PublicError):
     pass
 
 

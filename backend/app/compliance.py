@@ -1,8 +1,11 @@
 """Hardening baseline (CIS-inspired) evaluated against collected security facts, with optional remediation."""
 import json
+import logging
 import time
 
 from . import db
+
+logger = logging.getLogger("itcenteral.compliance")
 
 # Each check: id -> (os_family, title, severity, evaluator(info, sec) -> (result, detail), remediation or None)
 # result is "pass" | "fail" | "unknown"
@@ -153,7 +156,8 @@ def evaluate(device: dict, only: list[str] | None = None) -> list[dict]:
         try:
             res, detail = fn(info, sec)
         except Exception as e:  # malformed data from host must never crash the scan
-            res, detail = "unknown", f"Evaluation error: {e}"
+            logger.warning("check %s could not be evaluated: %r", cid, e)
+            res, detail = "unknown", "Could not evaluate this check from the collected data"
         out.append({"check_id": cid, "title": title, "severity": sev, "result": res, "detail": detail})
     return out
 

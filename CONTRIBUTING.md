@@ -13,7 +13,7 @@ Thanks for helping! This guide covers how to report problems, propose changes, a
 You need Python 3.11+ and Node 22 (Node is only needed for the desktop shell and syntax checks).
 
 ```bash
-git clone https://github.com/<owner>/itcenteral.git
+git clone https://github.com/XHiddenProjects/itcenteral.git
 cd itcenteral
 pip install -r backend/requirements-dev.txt
 python -m pytest tests -q                 # run the test suite
@@ -47,7 +47,7 @@ Set `ITCENTERAL_DATA` to a scratch directory while developing so you do not touc
 2. Make focused commits with clear messages (what and why).
 3. Add or update tests. Bug fixes should include a test that fails without the fix.
 4. Run the full test suite and the JS syntax check locally.
-5. Update the README or other docs if behavior, settings, or requirements change, and add a line under **Unreleased** in `CHANGELOG.md`.
+5. Update the README or other docs if behavior, settings, or requirements change, and add a line for the next version in `CHANGELOG.md`.
 6. Open a pull request using the template. Link the issue it resolves.
 
 CI runs the tests on Linux, Windows, and macOS. A pull request needs a green run and a maintainer review before merge.

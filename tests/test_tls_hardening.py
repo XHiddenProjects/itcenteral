@@ -66,6 +66,8 @@ def test_self_signed_cert_is_read_and_flagged_untrusted(tmp_path):
         stop.set(); sock.close()
     assert r["protocol"] in ("TLSv1.2", "TLSv1.3")
     assert r["trusted"] is False and any("Not trusted" in w for w in r["warnings"])
+    assert any("self-signed certificate" in w for w in r["warnings"])          # fixed text, not the raw SSL error
+    assert not any("[SSL" in w or "_ssl.c" in w or "CERTIFICATE_VERIFY_FAILED" in w for w in r["warnings"])
     assert "localhost" in r["san"] and 85 <= r["days_left"] <= 90
 
 
@@ -178,3 +180,39 @@ def test_ad_and_update_errors_are_sanitized(monkeypatch):
     with pytest.raises(updater.UpdateError) as ei:
         updater.check()
     assert "10.9.8.7" not in str(ei.value) and "Could not reach GitHub" in str(ei.value)
+
+
+# ---- PublicError / public_message ------------------------------------------------------------------------------
+def test_public_message_only_shows_own_error_types():
+    from app.errors import PublicError, UserError, public_message
+    from app import ad, connectors, updater
+    assert public_message(UserError("Invalid host")) == "Invalid host"
+    assert public_message(connectors.ConnectError("SSH authentication failed")) == "SSH authentication failed"
+    assert public_message(ad.ADError("User x not found")) == "User x not found"
+    assert public_message(updater.UpdateError("Already up to date")) == "Already up to date"
+    assert issubclass(UserError, ValueError) and issubclass(UserError, PublicError)
+    for e in (RuntimeError("secret /opt/x"), KeyError("password"), OSError("Errno 13 /etc/shadow")):
+        assert "secret" not in public_message(e) and "shadow" not in public_message(e) and "password" not in public_message(e)
+
+
+def test_task_log_hides_unexpected_errors():
+    import time
+    from app import db, ops
+
+    def bad(log):
+        raise RuntimeError("db password is hunter2 in /opt/secret.cfg")
+    tid = ops.submit("test", "x", bad)
+    for _ in range(50):
+        t = db.one("SELECT * FROM tasks WHERE id=?", (tid,))
+        if t["status"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert t["status"] == "failed" and "hunter2" not in t["log"] and "secret.cfg" not in t["log"]
+    assert "details are in the server log" in t["log"]
+
+
+def test_monitor_detail_hides_internal_errors(monkeypatch):
+    from app import network
+    monkeypatch.setattr(network.requests, "get", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("proxy at 10.1.2.3 secret")))
+    status, _, detail = network.check_monitor("http", "https://example.invalid")
+    assert status == "down" and "10.1.2.3" not in detail and "secret" not in detail

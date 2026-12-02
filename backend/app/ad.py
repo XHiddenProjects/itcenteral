@@ -8,6 +8,7 @@ import ldap3
 from ldap3.utils.conv import escape_filter_chars
 
 from . import db, security
+from .errors import PublicError
 
 USER_ATTRS = ["sAMAccountName", "displayName", "mail", "userAccountControl", "lastLogonTimestamp", "pwdLastSet",
               "lockoutTime", "memberOf", "whenCreated", "distinguishedName", "department", "title", "description",
@@ -23,7 +24,7 @@ PRIV_GROUPS = ["Domain Admins", "Enterprise Admins", "Schema Admins", "Administr
 logger = logging.getLogger("itcenteral.ad")
 
 
-class ADError(Exception):
+class ADError(PublicError):
     pass
 
 
@@ -138,8 +139,8 @@ def search_users(q: str = "", limit: int = 200) -> list[dict]:
     try:
         base = "(&(objectCategory=person)(objectClass=user)"
         if q:
-            e = escape_filter_chars(q)
-            base += f"(|(sAMAccountName=*{e}*)(displayName=*{e}*)(mail=*{e}*))"
+            term = escape_filter_chars(q)
+            base += f"(|(sAMAccountName=*{term}*)(displayName=*{term}*)(mail=*{term}*))"
         return [_user_row(e) for e in _search(c, base + ")", USER_ATTRS, limit)]
     finally:
         c.unbind()

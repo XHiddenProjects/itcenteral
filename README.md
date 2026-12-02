@@ -33,7 +33,7 @@ By default the server binds to `127.0.0.1`. Set `ITCENTERAL_HOST=0.0.0.0` only b
 |---|---|---|
 | `ITCENTERAL_DATA` | `~/.itcenteral` | Database, keys, backups |
 | `ITCENTERAL_HOST` / `ITCENTERAL_PORT` | `127.0.0.1` / `8787` | Listen address |
-| `ITCENTERAL_REPO` | `your-org/itcenteral` | GitHub repo for updates (also editable in Settings) |
+| `ITCENTERAL_REPO` | `XHiddenProjects/itcenteral` | GitHub repo for updates (also editable in Settings) |
 | `ITCENTERAL_VAULT_KEY` | generated file | Your own Fernet key for the credential vault |
 | `ITCENTERAL_ALLOW_PUBLIC_SCAN` | `0` | Allow discovery of non-private ranges |
 
@@ -70,10 +70,29 @@ SSH host keys are pinned on first connect; a changed key is refused until an adm
 
 ## Releasing and updating
 
-1. Create the GitHub repo, push this project, set `ITCENTERAL_REPO` (or Settings → Updates) to `owner/name`.
-2. Move the `Unreleased` entries in `CHANGELOG.md` under the new version heading, then `git tag v0.0.2 && git push --tags` → **Build & Release** workflow:
-   tests → freezes the backend with PyInstaller → smoke-tests it → builds Windows (NSIS + MSI), macOS (DMG + ZIP, Apple Silicon), Linux (AppImage + deb) → publishes the Release with `latest*.yml` (desktop auto-update), `itcenteral-update-<ver>.zip` + `SHA256SUMS.txt` (source/server self-update) and build-provenance attestations.
-3. Running installs update themselves: the desktop app via electron-updater; server installs from **Settings → Updates**. Git checkouts are told to `git pull`.
+### Trigger a build and release
+
+**Option A: push a tag** (recommended)
+```bash
+# 1. add the version's section to CHANGELOG.md, bump the version, commit and push
+python scripts/set_version.py 0.0.2
+git commit -am "Release 0.0.2" && git push
+# 2. tag the commit; the tag starts the Build & Release workflow (v0.0.2 and 0.0.2 both work)
+git tag v0.0.2
+git push origin v0.0.2
+```
+
+**Option B: run it by hand.** GitHub → **Actions** → **Build & Release** → **Run workflow** → enter the version (`0.0.2`) and tick **publish** to also create the Release (tagged `v0.0.2` on the chosen branch). Without **publish** it only builds downloadable artifacts, which is handy for a dry run.
+
+Progress is under the **Actions** tab. When it finishes, the Release appears under **Releases** with the installers, `SHA256SUMS.txt` and the notes from `CHANGELOG.md`. If a job fails, open it and read the failing step's log.
+
+Repository settings to check once: **Settings → Actions → General → Workflow permissions** should allow Actions to run (the workflow requests the `contents: write` permission it needs), and **Settings → Code security** should have private vulnerability reporting on.
+
+### What the workflow does
+Tests → freezes the backend with PyInstaller → smoke-tests it → builds Windows (NSIS + MSI), macOS (DMG + ZIP, Apple Silicon) and Linux (AppImage + deb) → publishes the Release with `latest*.yml` (desktop auto-update), `itcenteral-update-<ver>.zip` + `SHA256SUMS.txt` (source/server self-update) and build-provenance attestations.
+
+### How running installs update
+The desktop app updates itself through electron-updater. Server installs use **Settings → Updates**. Git checkouts are told to `git pull`. The update source defaults to `XHiddenProjects/itcenteral` (override with `ITCENTERAL_REPO` or in Settings).
 
 Optional signing secrets: `CSC_LINK`, `CSC_KEY_PASSWORD` (Windows/macOS certificates), `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` (notarisation).
 

@@ -27,7 +27,7 @@
 - [ ] New or changed endpoints have role checks and audit-log entries
 - [ ] Remote data shown in the UI is escaped
 - [ ] Docs (README) updated if behavior, settings, or requirements changed
-- [ ] `CHANGELOG.md` updated under **Unreleased**
+- [ ] `CHANGELOG.md` updated for the next version
 - [ ] This change stays agentless (nothing installed on managed machines)
 
 ## Screenshots

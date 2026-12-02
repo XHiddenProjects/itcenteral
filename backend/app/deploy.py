@@ -7,6 +7,7 @@ A package carries one definition per OS family, e.g.
 Downloads are executed on the target and verified against the SHA-256 recorded here before running.
 """
 import json
+import logging
 import re
 import shlex
 import threading
@@ -14,7 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import connectors, db
-from .errors import UserError
+from .errors import UserError, public_message
 from .config import MAX_WORKERS
 
 PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+:@/\-=]{0,127}$")
@@ -27,6 +28,7 @@ TYPES = {
     "linux": ["pkg", "script"],
     "macos": ["pkg_url", "brew", "script"],
 }
+logger = logging.getLogger("itcenteral.deploy")
 _pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
 
 
@@ -123,7 +125,8 @@ def _run_one(dep_id: int, run_id: int, device: dict, defs: dict, action: str) ->
             out += "\n[reboot required]"
         db.update("deployment_runs", run_id, status="success" if ok else "failed", rc=r.rc, output=out, finished=time.time())
     except Exception as e:
-        db.update("deployment_runs", run_id, status="failed", rc=-1, output=str(e)[:2000], finished=time.time())
+        logger.warning("deployment %s failed on %s: %r", dep_id, device["name"], e)
+        db.update("deployment_runs", run_id, status="failed", rc=-1, output=public_message(e)[:2000], finished=time.time())
     finally:
         left = db.one("SELECT COUNT(*) n FROM deployment_runs WHERE deployment_id=? AND status IN ('pending','running')", (dep_id,))
         if left and left["n"] == 0:

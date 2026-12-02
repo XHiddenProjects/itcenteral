@@ -21,6 +21,7 @@ import requests
 from packaging.version import InvalidVersion, Version
 
 from . import db
+from .errors import PublicError
 from .config import BASE_DIR, DATA_DIR, FROZEN, GITHUB_REPO
 from .version import __version__
 
@@ -32,7 +33,7 @@ REPO_RE = r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$"
 logger = logging.getLogger("itcenteral.updater")
 
 
-class UpdateError(Exception):
+class UpdateError(PublicError):
     pass
 
 
@@ -73,7 +74,7 @@ def _installer_for_platform(assets: list[dict]) -> dict | None:
 def check() -> dict:
     r = repo()
     import re
-    if not re.match(REPO_RE, r) or r == "your-org/itcenteral":
+    if not re.match(REPO_RE, r):
         return {"current": __version__, "configured": False, "available": False, "repo": r, "mode": install_mode(),
                 "message": "Set your GitHub repository in Settings -> Updates (owner/name)."}
     try:

@@ -1,13 +1,15 @@
 """Background operations: task runner, fleet scans, MDM policy enforcement and the scheduler."""
 import json
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import actions, ad, collectors, compliance, connectors, db, network, updater, vulns
-from .errors import UserError
+from .errors import UserError, public_message
 from .config import MAX_WORKERS
 
+logger = logging.getLogger("itcenteral.ops")
 _pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="task")
 
 
@@ -25,7 +27,8 @@ def submit(kind: str, target: str, fn, actor: str = "system") -> int:
             fn(log)
             status = "done"
         except Exception as e:  # noqa: BLE001 - surface any failure in the task log
-            log(f"ERROR: {e}")
+            logger.exception("task %s (%s) failed", tid, kind)
+            log("ERROR: " + public_message(e))
             status = "failed"
         db.update("tasks", tid, status=status, finished=time.time())
     _pool.submit(wrapper)
@@ -74,7 +77,8 @@ def fleet(op, dev_ids: list[int], log, workers: int = 8) -> None:
                 name = get_device(i)["name"]
             except Exception:
                 name = str(i)
-            log(f"[{name}] FAILED: {e}")
+            logger.warning("fleet operation failed for %s: %r", name, e)
+            log(f"[{name}] FAILED: {public_message(e)}")
             return False
     with ThreadPoolExecutor(max_workers=workers) as ex:
         for r in ex.map(one, dev_ids):
@@ -110,7 +114,8 @@ def apply_policy(policy_id: int, log) -> None:
                     out = actions.remediate(d, r["check_id"])
                     log(f"[{d['name']}] remediate {r['check_id']}: rc={out.rc}")
                 except Exception as e:  # noqa: BLE001
-                    log(f"[{d['name']}] remediate {r['check_id']} FAILED: {e}")
+                    logger.warning("remediation %s failed on %s: %r", r["check_id"], d["name"], e)
+                    log(f"[{d['name']}] remediate {r['check_id']} FAILED: {public_message(e)}")
             else:
                 log(f"[{d['name']}] NON-COMPLIANT {r['check_id']}: {r['detail']}")
         if p["auto_remediate"]:
@@ -118,7 +123,8 @@ def apply_policy(policy_id: int, log) -> None:
                 collectors.scan_device(get_device(d["id"]))
                 compliance.store(d["id"], compliance.evaluate(get_device(d["id"]), checks))
             except Exception as e:  # noqa: BLE001
-                log(f"[{d['name']}] re-check failed: {e}")
+                logger.warning("policy re-check failed on %s: %r", d["name"], e)
+                log(f"[{d['name']}] re-check failed: {public_message(e)}")
 
 
 # --------------------------------------------------------------------------- scheduler

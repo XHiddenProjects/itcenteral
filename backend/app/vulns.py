@@ -1,12 +1,15 @@
 """Vulnerability engine: OSV.dev package matching, CISA KEV enrichment, EOL detection, pending OS updates."""
 import datetime as dt
 import json
+import logging
 import re
 import time
 
 import requests
 
 from . import connectors, db
+
+logger = logging.getLogger("itcenteral.vulns")
 
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 OSV_VULN = "https://api.osv.dev/v1/vulns/"
@@ -144,7 +147,8 @@ def scan_packages(device: dict, max_vulns: int = 400) -> tuple[list[dict], str]:
             r = requests.post(OSV_BATCH, json=body, timeout=60)
             r.raise_for_status()
         except Exception as e:
-            return [], f"OSV lookup failed: {e}"
+            logger.warning("OSV lookup failed: %r", e)
+            return [], "OSV lookup failed (network error or API unavailable); package CVEs were not checked"
         for key, res in zip(chunk, r.json().get("results", [])):
             ids = [v["id"] for v in res.get("vulns", [])]
             if ids:

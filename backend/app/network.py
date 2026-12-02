@@ -13,7 +13,7 @@ import requests
 from cryptography import x509
 
 from .config import ALLOW_PUBLIC_SCAN
-from .errors import UserError
+from .errors import PublicError, UserError
 
 PROBE_PORTS = [22, 80, 135, 139, 443, 445, 548, 3389, 5985, 5986, 8080]
 MAX_HOSTS = 4096
@@ -224,6 +224,14 @@ def safe_error(e: BaseException) -> str:
 
 
 # --------------------------------------------------------------------------- TLS
+# OpenSSL X509_V_ERR_* codes -> fixed, user-facing text (the exception's own message is never returned).
+CERT_PROBLEMS = {
+    10: "certificate has expired", 9: "certificate is not yet valid", 18: "self-signed certificate",
+    19: "self-signed certificate in chain", 20: "unable to find the issuing certificate (untrusted CA)",
+    21: "unable to verify the certificate chain", 62: "certificate does not match the host name",
+    64: "certificate does not match the host name", 7: "certificate signature failure",
+}
+
 def _check_host(host: str) -> str:
     host = host.strip()
     if not HOST_RE.match(host):
@@ -255,8 +263,10 @@ def tls_check(host: str, port: int = 443, timeout: float = 6.0) -> dict:
         c2.minimum_version = ssl.TLSVersion.TLSv1_2
         with socket.create_connection((host, port), timeout) as s, c2.wrap_socket(s, server_hostname=host):
             pass
-    except ssl.SSLError as e:
-        trusted, trust_err = False, getattr(e, "reason", str(e)) or str(e)
+    except ssl.SSLCertVerificationError as e:
+        trusted, trust_err = False, CERT_PROBLEMS.get(e.verify_code, "certificate could not be verified")
+    except ssl.SSLError:
+        trusted, trust_err = False, "TLS handshake failed during verification"
     warnings = []
     if days < 0:
         warnings.append("Certificate expired")
@@ -296,5 +306,5 @@ def check_monitor(kind: str, target: str, port: int | None = None) -> tuple[str,
             bad = res["days_left"] < 14 or not res["trusted"]
             return ("down" if bad else "up"), round((time.time() - t0) * 1000, 1), f"{res['days_left']} days left"
     except Exception as e:
-        return "down", None, str(e)[:200]
+        return "down", None, (str(e) if isinstance(e, PublicError) else safe_error(e))[:200]
     return "unknown", None, "Unsupported monitor type"

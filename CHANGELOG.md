@@ -3,6 +3,26 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.2] - 2026-12-02
+
+### Security
+
+- Fixed code scanning alert #4 (information exposure through an exception). The TLS certificate checker no longer returns the text of SSL errors in its "Not trusted" warning; it now maps OpenSSL verification codes to fixed messages such as "self-signed certificate" or "certificate has expired".
+- Error text is now only shown for ITCenteral's own user-facing error types. Library or unexpected errors are written to the server log and shown as a generic message in API responses, task logs, deployment results, monitor details, compliance results and OSV lookup notes.
+
+### Fixed
+
+- The Build & Release workflow now starts for tags with or without a leading `v` (`0.0.2` and `v0.0.2`). Previously only `v*.*.*` tags matched, so pushing the tag `0.0.1` did not build anything.
+- The CI workflow now also runs on pushes to `master`.
+
+### Added
+
+- The Build & Release workflow can be started manually from the Actions tab. Tick **publish** to also create a GitHub Release tagged `v<version>` from the selected branch.
+
+### Changed
+
+- The default update source is now `XHiddenProjects/itcenteral`, so update checks work without extra configuration. It can still be changed in Settings → Updates or with `ITCENTERAL_REPO`.
+- Repository links and issue-template contact links point at the real repository.
 
 ## [0.0.1] - 2026-12-02
 
@@ -42,4 +62,5 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
-[0.0.1]: https://github.com/your-org/itcenteral/releases/tag/v0.0.1
+[0.0.2]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.2
+[0.0.1]: https://github.com/XHiddenProjects/itcenteral/releases/tag/0.0.1
