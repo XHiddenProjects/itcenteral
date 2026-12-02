@@ -3,7 +3,6 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
 
 ## [0.0.1] - 2026-12-02
 
@@ -42,5 +41,5 @@ First release.
 - SNMP supports v1 and v2c only. Kerberos WinRM needs `krb5` on the host. AD password resets require LDAPS.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
-[Unreleased]: https://github.com/your-org/itcenteral/compare/v0.0.1...HEAD
+
 [0.0.1]: https://github.com/your-org/itcenteral/releases/tag/v0.0.1
