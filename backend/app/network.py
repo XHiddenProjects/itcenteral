@@ -2,6 +2,7 @@
 import concurrent.futures as cf
 import datetime as dt
 import ipaddress
+import logging
 import platform
 import re
 import socket
@@ -13,6 +14,8 @@ import requests
 from cryptography import x509
 
 from .config import ALLOW_PUBLIC_SCAN
+
+logger = logging.getLogger("itcenteral")
 
 PROBE_PORTS = [22, 80, 135, 139, 443, 445, 548, 3389, 5985, 5986, 8080]
 MAX_HOSTS = 4096
@@ -248,21 +251,22 @@ def tls_check(host: str, port: int = 443, timeout: float = 6.0) -> dict:
     except x509.ExtensionNotFound:
         san = []
     days = (after - dt.datetime.now(dt.timezone.utc)).days
-    trusted, trust_err = True, ""
+    trusted = True
     try:  # second handshake with real verification
         c2 = ssl.create_default_context()
         c2.minimum_version = ssl.TLSVersion.TLSv1_2
         with socket.create_connection((host, port), timeout) as s, c2.wrap_socket(s, server_hostname=host):
             pass
-    except ssl.SSLError as e:
-        trusted, trust_err = False, getattr(e, "reason", str(e)) or str(e)
+    except ssl.SSLError:
+        trusted = False
+        logger.debug("TLS trust verification failed for %s:%s", host, port, exc_info=True)
     warnings = []
     if days < 0:
         warnings.append("Certificate expired")
     elif days < 30:
         warnings.append(f"Expires in {days} days")
     if not trusted:
-        warnings.append(f"Not trusted: {trust_err}")
+        warnings.append("Not trusted")
     return {"host": host, "port": port, "subject": cert.subject.rfc4514_string(), "issuer": cert.issuer.rfc4514_string(),
             "san": san[:20], "not_before": before.isoformat(), "not_after": after.isoformat(), "days_left": days,
             "protocol": proto, "cipher": cipher, "trusted": trusted, "warnings": warnings}
