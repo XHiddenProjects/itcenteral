@@ -1,0 +1,280 @@
+"""Network discovery, SNMP v1/v2c probing, TLS certificate checks and uptime monitors (no agents, no root)."""
+import concurrent.futures as cf
+import datetime as dt
+import ipaddress
+import platform
+import re
+import socket
+import ssl
+import subprocess
+import time
+
+import requests
+from cryptography import x509
+
+from .config import ALLOW_PUBLIC_SCAN
+
+PROBE_PORTS = [22, 80, 135, 139, 443, 445, 548, 3389, 5985, 5986, 8080]
+MAX_HOSTS = 4096
+HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-]{0,253}[A-Za-z0-9])?$")
+
+
+# --------------------------------------------------------------------------- discovery
+def parse_scope(cidr: str) -> list[str]:
+    try:
+        net = ipaddress.ip_network(cidr.strip(), strict=False)
+    except ValueError:
+        raise ValueError("Invalid CIDR, e.g. 192.168.1.0/24")
+    if net.version != 4:
+        raise ValueError("Only IPv4 scopes are supported")
+    if net.num_addresses > MAX_HOSTS:
+        raise ValueError(f"Scope too large (max {MAX_HOSTS} addresses, i.e. /20)")
+    if not ALLOW_PUBLIC_SCAN and not (net.is_private or net.is_link_local):
+        raise ValueError("Public ranges are blocked. Set ITCENTERAL_ALLOW_PUBLIC_SCAN=1 only for networks you own.")
+    return [str(h) for h in (net.hosts() if net.num_addresses > 2 else net)]
+
+
+def _open_ports(ip: str, ports: list[int], timeout: float) -> list[int]:
+    found = []
+    for p in ports:
+        s = socket.socket()
+        s.settimeout(timeout)
+        try:
+            if s.connect_ex((ip, p)) == 0:
+                found.append(p)
+        except OSError:
+            pass
+        finally:
+            s.close()
+    return found
+
+
+def neighbors() -> dict[str, str]:
+    """IP -> MAC from the local ARP/neighbour table (same L2 segment only)."""
+    out = {}
+    try:
+        if platform.system() == "Linux":
+            txt = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True, timeout=5).stdout
+            for m in re.finditer(r"^(\d+\.\d+\.\d+\.\d+) .*?lladdr ([0-9a-f:]{17})", txt, re.M | re.I):
+                out[m[1]] = m[2].lower()
+        else:
+            txt = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5).stdout
+            for m in re.finditer(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-f:\-]{11,17})", txt, re.I):
+                out[m[1]] = m[2].lower().replace("-", ":")
+            for m in re.finditer(r"^\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f\-]{17})", txt, re.M | re.I):
+                out[m[1]] = m[2].lower().replace("-", ":")
+    except Exception:
+        pass
+    return out
+
+
+def guess_os(ports: list[int]) -> str:
+    s = set(ports)
+    if s & {135, 3389, 5985, 5986} or (445 in s and 22 not in s):
+        return "Windows"
+    if 548 in s:
+        return "macOS"
+    if 22 in s:
+        return "Linux/Unix"
+    return "Unknown" if not s else "Network device"
+
+
+def discover(cidr: str, timeout: float = 0.4, workers: int = 128, progress=None) -> list[dict]:
+    hosts = parse_scope(cidr)
+    results = []
+
+    def probe(ip):
+        ports = _open_ports(ip, PROBE_PORTS, timeout)
+        if not ports:
+            return None
+        try:
+            name = socket.gethostbyaddr(ip)[0]
+        except OSError:
+            name = ""
+        return {"address": ip, "hostname": name, "ports": ports, "os_guess": guess_os(ports)}
+
+    with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+        for n, r in enumerate(ex.map(probe, hosts), 1):
+            if r:
+                results.append(r)
+            if progress and n % 256 == 0:
+                progress(f"Scanned {n}/{len(hosts)} addresses, {len(results)} live")
+    macs = neighbors()
+    for r in results:
+        r["mac"] = macs.get(r["address"], "")
+    return results
+
+
+# --------------------------------------------------------------------------- SNMP v1/v2c (minimal BER)
+def _len(n: int) -> bytes:
+    if n < 128:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(b)]) + b
+
+
+def _tlv(tag: int, val: bytes) -> bytes:
+    return bytes([tag]) + _len(len(val)) + val
+
+
+def _int(n: int) -> bytes:
+    return _tlv(2, n.to_bytes(max(1, (n.bit_length() + 8) // 8), "big", signed=True))
+
+
+def _oid(s: str) -> bytes:
+    parts = [int(x) for x in s.split(".")]
+    body = bytes([parts[0] * 40 + parts[1]])
+    for p in parts[2:]:
+        enc = [p & 0x7F]
+        p >>= 7
+        while p:
+            enc.append(0x80 | (p & 0x7F))
+            p >>= 7
+        body += bytes(reversed(enc))
+    return _tlv(6, body)
+
+
+def snmp_build_get(community: str, oids: list[str], req_id: int, version: int = 1) -> bytes:
+    vbs = b"".join(_tlv(0x30, _oid(o) + _tlv(5, b"")) for o in oids)
+    pdu = _tlv(0xA0, _int(req_id) + _int(0) + _int(0) + _tlv(0x30, vbs))
+    return _tlv(0x30, _int(version) + _tlv(4, community.encode()) + pdu)
+
+
+def _read(buf: bytes, i: int):
+    tag, ln = buf[i], buf[i + 1]
+    i += 2
+    if ln & 0x80:
+        n = ln & 0x7F
+        ln = int.from_bytes(buf[i:i + n], "big")
+        i += n
+    return tag, buf[i:i + ln], i + ln
+
+
+def _dec_oid(b: bytes) -> str:
+    out = [str(b[0] // 40), str(b[0] % 40)]
+    v = 0
+    for x in b[1:]:
+        v = (v << 7) | (x & 0x7F)
+        if not x & 0x80:
+            out.append(str(v))
+            v = 0
+    return ".".join(out)
+
+
+def snmp_parse(data: bytes) -> dict[str, str]:
+    _, msg, _ = _read(data, 0)
+    _, _, i = _read(msg, 0)  # version
+    _, _, i = _read(msg, i)  # community
+    _, pdu, _ = _read(msg, i)
+    _, _, j = _read(pdu, 0)  # request id
+    _, err, j = _read(pdu, j)
+    if int.from_bytes(err, "big"):
+        raise ValueError(f"SNMP error status {int.from_bytes(err, 'big')}")
+    _, _, j = _read(pdu, j)  # error index
+    _, vbs, _ = _read(pdu, j)
+    out, k = {}, 0
+    while k < len(vbs):
+        _, vb, k = _read(vbs, k)
+        _, ob, m = _read(vb, 0)
+        t, val, _ = _read(vb, m)
+        if t == 4:
+            v = val.decode("utf-8", "replace")
+        elif t in (2, 0x41, 0x42, 0x43, 0x46):
+            v = str(int.from_bytes(val, "big", signed=(t == 2)))
+        elif t == 6:
+            v = _dec_oid(val)
+        else:
+            v = ""  # noSuchObject / endOfMibView etc.
+        out[_dec_oid(ob)] = v
+    return out
+
+
+SNMP_OIDS = {"sysDescr": "1.3.6.1.2.1.1.1.0", "sysUptime": "1.3.6.1.2.1.1.3.0",
+             "sysName": "1.3.6.1.2.1.1.5.0", "sysLocation": "1.3.6.1.2.1.1.6.0"}
+
+
+def snmp_get(host: str, community: str = "public", timeout: float = 2.0, version: int = 1) -> dict:
+    pkt = snmp_build_get(community, list(SNMP_OIDS.values()), int(time.time()) & 0x7FFFFFFF, version)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(timeout)
+        s.sendto(pkt, (host, 161))
+        data, _ = s.recvfrom(65535)
+    raw = snmp_parse(data)
+    res = {name: raw.get(oid, "") for name, oid in SNMP_OIDS.items()}
+    if res["sysUptime"].isdigit():
+        res["sysUptime"] = str(int(res["sysUptime"]) // 100)  # seconds
+    return res
+
+
+# --------------------------------------------------------------------------- TLS
+def _check_host(host: str) -> str:
+    host = host.strip()
+    if not HOST_RE.match(host):
+        raise ValueError("Invalid host")
+    return host
+
+
+def tls_check(host: str, port: int = 443, timeout: float = 6.0) -> dict:
+    host = _check_host(host)
+    ctx = ssl.create_default_context()
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    with socket.create_connection((host, port), timeout) as s, ctx.wrap_socket(s, server_hostname=host) as t:
+        der, proto, cipher = t.getpeercert(True), t.version(), (t.cipher() or ("",))[0]
+    cert = x509.load_der_x509_certificate(der)
+    after = cert.not_valid_after_utc if hasattr(cert, "not_valid_after_utc") else cert.not_valid_after.replace(tzinfo=dt.timezone.utc)
+    before = cert.not_valid_before_utc if hasattr(cert, "not_valid_before_utc") else cert.not_valid_before.replace(tzinfo=dt.timezone.utc)
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+    except x509.ExtensionNotFound:
+        san = []
+    days = (after - dt.datetime.now(dt.timezone.utc)).days
+    trusted, trust_err = True, ""
+    try:  # second handshake with real verification
+        c2 = ssl.create_default_context()
+        with socket.create_connection((host, port), timeout) as s, c2.wrap_socket(s, server_hostname=host):
+            pass
+    except ssl.SSLError as e:
+        trusted, trust_err = False, getattr(e, "reason", str(e)) or str(e)
+    warnings = []
+    if days < 0:
+        warnings.append("Certificate expired")
+    elif days < 30:
+        warnings.append(f"Expires in {days} days")
+    if proto in ("TLSv1", "TLSv1.1", "SSLv3"):
+        warnings.append(f"Weak protocol {proto}")
+    if not trusted:
+        warnings.append(f"Not trusted: {trust_err}")
+    return {"host": host, "port": port, "subject": cert.subject.rfc4514_string(), "issuer": cert.issuer.rfc4514_string(),
+            "san": san[:20], "not_before": before.isoformat(), "not_after": after.isoformat(), "days_left": days,
+            "protocol": proto, "cipher": cipher, "trusted": trusted, "warnings": warnings}
+
+
+# --------------------------------------------------------------------------- monitors
+def check_monitor(kind: str, target: str, port: int | None = None) -> tuple[str, float | None, str]:
+    t0 = time.time()
+    try:
+        if kind == "ping":
+            host = _check_host(target)
+            sysn = platform.system()
+            cmd = (["ping", "-n", "1", "-w", "2000", host] if sysn == "Windows" else
+                   ["ping", "-c", "1", "-W", "1000" if sysn == "Darwin" else "2", host])
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+            return ("up" if r.returncode == 0 else "down"), round((time.time() - t0) * 1000, 1), ""
+        if kind == "tcp":
+            host = _check_host(target)
+            with socket.create_connection((host, int(port or 80)), timeout=4):
+                pass
+            return "up", round((time.time() - t0) * 1000, 1), ""
+        if kind == "http":
+            if not re.match(r"^https?://", target):
+                raise ValueError("URL must start with http:// or https://")
+            r = requests.get(target, timeout=8, allow_redirects=True)
+            ok = r.status_code < 400
+            return ("up" if ok else "down"), round((time.time() - t0) * 1000, 1), f"HTTP {r.status_code}"
+        if kind == "tls":
+            res = tls_check(target, int(port or 443))
+            bad = res["days_left"] < 14 or not res["trusted"]
+            return ("down" if bad else "up"), round((time.time() - t0) * 1000, 1), f"{res['days_left']} days left"
+    except Exception as e:
+        return "down", None, str(e)[:200]
+    return "unknown", None, "Unsupported monitor type"

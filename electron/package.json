@@ -1,0 +1,75 @@
+{
+  "name": "itcenteral",
+  "productName": "ITCenteral",
+  "version": "1.0.0",
+  "description": "Agentless IT operations console: helpdesk, inventory, vulnerability management, deployment, MDM, network and Active Directory.",
+  "main": "main.js",
+  "author": "ITCenteral",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.0"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.itcenteral.app",
+    "productName": "ITCenteral",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "build/icon.png"
+    ],
+    "extraFiles": [{ "from": "../LICENSE", "to": "LICENSE" }],
+    "extraResources": [
+      {
+        "from": "../build/backend/itcenteral-server",
+        "to": "backend"
+      }
+    ],
+    "artifactName": "ITCenteral-${version}-${os}-${arch}.${ext}",
+    "win": {
+      "target": [
+        "nsis",
+        "msi"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.developer-tools",
+      "hardenedRuntime": true,
+      "icon": "build/icon.icns"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility",
+      "maintainer": "ITCenteral",
+      "icon": "build/icon.png"
+    }
+  }
+}

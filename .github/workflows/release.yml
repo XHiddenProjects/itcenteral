@@ -1,0 +1,146 @@
+name: Build & Release
+
+# Push a tag like v1.2.0 to build installers for Windows, macOS and Linux and publish a GitHub Release.
+# The Release is what both updaters read:
+#   * desktop app  -> electron-updater (latest*.yml + installers)
+#   * server/source installs -> Settings > Updates (itcenteral-update-<ver>.zip + SHA256SUMS.txt)
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp (e.g. 1.2.0). Builds artifacts only; no release is published."
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  VERSION: ${{ github.event.inputs.version || github.ref_name }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: backend/requirements-dev.txt }
+      - run: pip install -r backend/requirements-dev.txt
+      - run: python -m pytest tests -q
+
+  desktop:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, label: windows-x64, builder: "--win" }
+          # Apple Silicon only: a second Intel job would emit a competing latest-mac.yml and break auto-update.
+          # Intel Macs can run the source/server install instead.
+          - { os: macos-latest, label: macos-arm64, builder: "--mac" }
+          - { os: ubuntu-22.04, label: linux-x64, builder: "--linux" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+
+      - name: Stamp version
+        shell: bash
+        run: python scripts/set_version.py "$VERSION"
+
+      - name: Freeze backend (PyInstaller)
+        shell: bash
+        run: |
+          pip install -r backend/requirements-dev.txt
+          python scripts/build_backend.py
+
+      - name: Smoke-test frozen backend
+        shell: bash
+        run: |
+          EXE=build/backend/itcenteral-server/itcenteral-server; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
+          export ITCENTERAL_DATA="$RUNNER_TEMP/od" ITCENTERAL_PORT=18787
+          "$EXE" & PID=$!
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:18787/api/setup/status && break; sleep 1; done
+          curl -fsS http://127.0.0.1:18787/api/setup/status | grep -q '"needed":true'
+          curl -fsS http://127.0.0.1:18787/ | grep -qi itcenteral
+          kill $PID || true
+
+      - name: Install desktop dependencies
+        working-directory: electron
+        run: npm install --no-audit --no-fund
+
+      - name: Package desktop installers
+        working-directory: electron
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional code signing: add these repository secrets to remove SmartScreen/Gatekeeper warnings.
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK == '' && 'false' || 'true' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          npx electron-builder ${{ matrix.builder }} --publish never \
+            -c.publish.provider=github -c.publish.owner=${{ github.repository_owner }} -c.publish.repo=${{ github.event.repository.name }}
+
+      - name: Standalone server bundle (no Electron)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, shutil
+          shutil.make_archive(f"itcenteral-server-{os.environ['LABEL']}", "zip", "build/backend", "itcenteral-server")
+          PY
+        env:
+          LABEL: ${{ matrix.label }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.label }}
+          if-no-files-found: error
+          path: |
+            electron/dist/*.exe
+            electron/dist/*.msi
+            electron/dist/*.dmg
+            electron/dist/*.zip
+            electron/dist/*.AppImage
+            electron/dist/*.deb
+            electron/dist/*.blockmap
+            electron/dist/latest*.yml
+            itcenteral-server-*.zip
+
+  release:
+    needs: desktop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, merge-multiple: true }
+
+      - name: Source-install update bundle
+        run: |
+          VER="${VERSION#v}"
+          python3 scripts/set_version.py "$VER"
+          mkdir -p stage && cp -r backend frontend stage/
+          rm -rf stage/backend/tests stage/backend/__pycache__ stage/backend/app/__pycache__
+          (cd stage && zip -qr "../artifacts/itcenteral-update-${VER}.zip" backend frontend)
+          cd artifacts && sha256sum * | grep -v '\.yml$' > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with: { subject-path: "artifacts/itcenteral-*" }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

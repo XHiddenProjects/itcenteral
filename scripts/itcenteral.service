@@ -1,0 +1,27 @@
+# /etc/systemd/system/itcenteral.service
+#   sudo useradd -r -m -d /opt/itcenteral itcenteral
+#   sudo -u itcenteral python3 -m venv /opt/itcenteral/venv && sudo -u itcenteral /opt/itcenteral/venv/bin/pip install -r /opt/itcenteral/backend/requirements.txt
+#   sudo systemctl daemon-reload && sudo systemctl enable --now itcenteral
+#   sudo journalctl -u itcenteral | grep "setup token"      # first-run token
+[Unit]
+Description=ITCenteral IT operations console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=itcenteral
+WorkingDirectory=/opt/itcenteral
+Environment=ITCENTERAL_DATA=/var/lib/itcenteral
+Environment=ITCENTERAL_HOST=127.0.0.1
+Environment=ITCENTERAL_PORT=8787
+Environment=ITCENTERAL_REPO=your-org/itcenteral
+ExecStart=/opt/itcenteral/venv/bin/python /opt/itcenteral/backend/run.py
+StateDirectory=itcenteral
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

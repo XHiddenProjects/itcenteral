@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IT Help — Submit a request</title>
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="auth"><form class="card" id="f" style="width:min(520px,100%)">
+  <h1>Submit an IT request</h1>
+  <p>Describe the problem and the IT team will get back to you.</p>
+  <label class="f"><span>Your name</span><input name="name" required maxlength="80"></label>
+  <label class="f"><span>Email</span><input name="email" type="email" required maxlength="120"></label>
+  <label class="f"><span>Subject</span><input name="title" required minlength="3" maxlength="200"></label>
+  <label class="f"><span>Details</span><textarea name="body" rows="6" maxlength="5000" style="font-family:inherit"></textarea></label>
+  <button class="btn primary" style="width:100%;justify-content:center">Send request</button>
+  <div id="msg" class="hint" style="margin-top:12px" role="status"></div>
+</form></div>
+<script src="portal.js"></script>
+</body>
+</html>

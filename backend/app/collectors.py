@@ -1,0 +1,307 @@
+"""Inventory + security-posture collection for Windows, Linux and macOS (read-only commands)."""
+import json
+import re
+import time
+
+from . import connectors, db
+
+# --------------------------------------------------------------------------- Windows
+WIN_SCRIPT = r"""
+$ErrorActionPreference='SilentlyContinue'; $ProgressPreference='SilentlyContinue'
+$os=Get-CimInstance Win32_OperatingSystem; $cs=Get-CimInstance Win32_ComputerSystem
+$bios=Get-CimInstance Win32_BIOS; $cpu=@(Get-CimInstance Win32_Processor)[0]
+$disks=@(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | % { @{drive=$_.DeviceID; fs=$_.FileSystem; size_gb=[math]::Round($_.Size/1GB,1); free_gb=[math]::Round($_.FreeSpace/1GB,1)} })
+$nics=@(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | % { @{name=$_.Description; mac=$_.MACAddress; ips=@($_.IPAddress); gw=@($_.DefaultIPGateway); dns=@($_.DNSServerSearchOrder)} })
+$paths='HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+$sw=@(Get-ItemProperty $paths | ? {$_.DisplayName} | % { @{name=[string]$_.DisplayName; version=[string]$_.DisplayVersion; publisher=[string]$_.Publisher} })
+$hot=@(Get-HotFix | % { @{id=$_.HotFixID; installed=[string]$_.InstalledOn} })
+$svc=@(Get-CimInstance Win32_Service | % { @{name=$_.Name; display=$_.DisplayName; state=$_.State; start=$_.StartMode} })
+$feat=@(); if(Get-Command Get-WindowsFeature){ $feat=@(Get-WindowsFeature | ? Installed | % Name) }
+$mp=Get-MpComputerStatus
+$ts='HKLM:\System\CurrentControlSet\Control\Terminal Server'
+$sec=@{
+ firewall=@(Get-NetFirewallProfile | % { @{name=[string]$_.Name; enabled=[bool]$_.Enabled} })
+ defender=@{enabled=$mp.AntivirusEnabled; realtime=$mp.RealTimeProtectionEnabled; sig_age_days=$mp.AntivirusSignatureAge}
+ bitlocker=@(Get-BitLockerVolume | % { @{mount=$_.MountPoint; protected=([string]$_.ProtectionStatus -eq 'On')} })
+ smb1=(Get-SmbServerConfiguration).EnableSMB1Protocol
+ rdp_enabled=((Get-ItemProperty $ts).fDenyTSConnections -eq 0)
+ rdp_nla=((Get-ItemProperty "$ts\WinStations\RDP-Tcp").UserAuthentication -eq 1)
+ uac=((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA -eq 1)
+ guest_enabled=(Get-LocalUser -Name Guest).Enabled
+ local_admins=@(Get-LocalGroupMember -Group Administrators | % { [string]$_.Name })
+ autologon=((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon').AutoAdminLogon -eq '1')
+ secure_boot=$(try{Confirm-SecureBootUEFI}catch{$null})
+ reboot_pending=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+}
+$info=@{
+ hostname=$env:COMPUTERNAME; os_name=$os.Caption; os_version=$os.Version; build=$os.BuildNumber; arch=$os.OSArchitecture
+ manufacturer=$cs.Manufacturer; model=$cs.Model; serial=$bios.SerialNumber; cpu=$cpu.Name; cores=$cs.NumberOfLogicalProcessors
+ ram_mb=[int]($cs.TotalPhysicalMemory/1MB); domain=$cs.Domain; domain_joined=$cs.PartOfDomain; domain_role=$cs.DomainRole
+ uptime_s=[int]((Get-Date)-$os.LastBootUpTime).TotalSeconds; disks=$disks; nics=$nics; hotfixes=$hot; services=$svc; features=$feat
+}
+@{info=$info; security=$sec; software=$sw} | ConvertTo-Json -Depth 7 -Compress
+"""
+
+# --------------------------------------------------------------------------- Linux
+LINUX_SCRIPT = r"""
+echo '###os'; cat /etc/os-release 2>/dev/null
+echo '###kernel'; uname -r
+echo '###host'; hostname -f 2>/dev/null || hostname
+echo '###cpu'; lscpu 2>/dev/null | grep -E '^(Model name|CPU\(s\)):'
+echo '###mem'; grep -E '^MemTotal' /proc/meminfo
+echo '###uptime'; cut -d' ' -f1 /proc/uptime
+echo '###hw'; for f in sys_vendor product_name product_serial; do cat /sys/class/dmi/id/$f 2>/dev/null || echo; done
+echo '###disks'; df -PT -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | tail -n +2
+echo '###nics'; ip -o addr show 2>/dev/null | awk '{print $2,$3,$4}'
+echo '###pkgs'
+if command -v dpkg-query >/dev/null; then dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' 2>/dev/null
+elif command -v rpm >/dev/null; then rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{NAME}\t%{VERSION}-%{RELEASE}\n' 2>/dev/null
+elif command -v apk >/dev/null; then apk list -I 2>/dev/null | sed -E 's/^(.+)-([0-9][^ ]*) .*/\1\t\2\t\1\t\2/'; fi
+echo '###ssh'; sshd -T 2>/dev/null | grep -E '^(permitrootlogin|passwordauthentication|permitemptypasswords|x11forwarding|protocol) '
+echo '###fw'; (ufw status 2>/dev/null | head -1; firewall-cmd --state 2>/dev/null; echo "nft:$(nft list ruleset 2>/dev/null | wc -l)"; echo "ipt:$(iptables -S 2>/dev/null | wc -l)")
+echo '###mac'; getenforce 2>/dev/null; (aa-enabled 2>/dev/null && echo apparmor)
+echo '###uid0'; awk -F: '$3==0{print $1}' /etc/passwd
+echo '###emptypw'; awk -F: '($2==""){print $1}' /etc/shadow 2>/dev/null
+echo '###updates'; (apt list --upgradable 2>/dev/null | tail -n +2 | wc -l) 2>/dev/null
+echo '###reboot'; [ -f /var/run/reboot-required ] && echo yes || echo no
+echo '###failed'; systemctl --failed --no-legend 2>/dev/null | awk '{print $2}'
+echo '###autoupd'; (systemctl is-enabled unattended-upgrades dnf-automatic.timer apt-daily-upgrade.timer 2>/dev/null)
+echo '###ntp'; timedatectl show -p NTPSynchronized --value 2>/dev/null
+echo '###crypt'; lsblk -rno TYPE 2>/dev/null | grep -c crypt
+echo '###sudoers'; getent group sudo wheel 2>/dev/null | cut -d: -f4
+"""
+
+# --------------------------------------------------------------------------- macOS
+MAC_SCRIPT = r"""
+echo '###sw'; sw_vers
+echo '###host'; scutil --get ComputerName 2>/dev/null; hostname
+echo '###hw'; system_profiler SPHardwareDataType 2>/dev/null
+echo '###boot'; sysctl -n kern.boottime
+echo '###disks'; df -P -k /System/Volumes/Data / 2>/dev/null | tail -n +2
+echo '###nics'; ifconfig 2>/dev/null | awk '/^[a-z]/{i=$1} /inet /{print i,$2}'
+echo '###apps'
+for a in /Applications/*.app /Applications/Utilities/*.app /System/Applications/*.app; do
+  [ -d "$a" ] || continue
+  v=$(defaults read "$a/Contents/Info" CFBundleShortVersionString 2>/dev/null)
+  printf '%s\t%s\n' "$(basename "$a" .app)" "$v"
+done
+echo '###brew'; for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x $b ] && $b list --versions 2>/dev/null && break; done
+echo '###fv'; fdesetup status 2>/dev/null
+echo '###sip'; csrutil status 2>/dev/null
+echo '###gk'; spctl --status 2>/dev/null
+echo '###fw'; /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null; /usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode 2>/dev/null
+echo '###autoupd'; for k in AutomaticCheckEnabled AutomaticallyInstallMacOSUpdates CriticalUpdateInstall; do echo "$k=$(defaults read /Library/Preferences/com.apple.SoftwareUpdate $k 2>/dev/null)"; done
+echo '###remote'; systemsetup -getremotelogin 2>/dev/null
+echo '###mdm'; profiles status -type enrollment 2>/dev/null
+echo '###admins'; dscl . -read /Groups/admin GroupMembership 2>/dev/null
+echo '###guest'; defaults read /Library/Preferences/com.apple.loginwindow GuestEnabled 2>/dev/null
+"""
+
+
+def sections(text: str) -> dict[str, str]:
+    out, cur, buf = {}, None, []
+    for line in text.splitlines():
+        if line.startswith("###"):
+            if cur is not None:
+                out[cur] = "\n".join(buf).strip("\n")
+            cur, buf = line[3:].strip(), []
+        else:
+            buf.append(line)
+    if cur is not None:
+        out[cur] = "\n".join(buf).strip("\n")
+    return out
+
+
+def as_list(x):
+    if x is None:
+        return []
+    return x if isinstance(x, list) else [x]
+
+
+def _int(s, default=0):
+    try:
+        return int(str(s).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+# --------------------------------------------------------------------------- parsers
+def parse_windows(stdout: str) -> dict:
+    start = stdout.find("{")
+    if start < 0:
+        raise connectors.ConnectError("Windows collector returned no data")
+    data = json.loads(stdout[start:])
+    info, sec = data["info"], data["security"]
+    for k in ("disks", "nics", "hotfixes", "services", "features"):
+        info[k] = as_list(info.get(k))
+    for k in ("firewall", "bitlocker", "local_admins"):
+        sec[k] = as_list(sec.get(k))
+    info["os_family"] = "windows"
+    info["is_server"] = _int(info.get("domain_role")) >= 2 or "server" in (info.get("os_name") or "").lower()
+    sw = [{"name": s.get("name"), "version": s.get("version") or "", "publisher": s.get("publisher") or "",
+           "source_name": None, "source_version": None} for s in as_list(data.get("software"))]
+    # newest hotfix age (days)
+    ages = []
+    for h in info["hotfixes"]:
+        m = re.search(r"(\d{4})-(\d{2})-(\d{2})|(\d{1,2})/(\d{1,2})/(\d{4})", h.get("installed") or "")
+        if m:
+            try:
+                import datetime as dt
+                d = dt.date(int(m[1]), int(m[2]), int(m[3])) if m[1] else dt.date(int(m[6]), int(m[4]), int(m[5]))
+                ages.append((dt.date.today() - d).days)
+            except ValueError:
+                pass
+    sec["hotfix_newest_days"] = min(ages) if ages else None
+    return {"info": info, "security": sec, "software": sw}
+
+
+def parse_linux(stdout: str) -> dict:
+    s = sections(stdout)
+    osr = dict(re.findall(r'^([A-Z_]+)=(?:"?)(.*?)(?:"?)$', s.get("os", ""), re.M))
+    mem = re.search(r"(\d+)", s.get("mem", ""))
+    cpu = re.search(r"Model name:\s*(.+)", s.get("cpu", ""))
+    cores = re.search(r"CPU\(s\):\s*(\d+)", s.get("cpu", ""))
+    hw = (s.get("hw", "").split("\n") + ["", "", ""])[:3]
+    disks = []
+    for ln in s.get("disks", "").splitlines():
+        p = ln.split()
+        if len(p) >= 7:
+            disks.append({"drive": p[6], "fs": p[1], "size_gb": round(_int(p[2]) / 1048576, 1),
+                          "free_gb": round(_int(p[4]) / 1048576, 1)})
+    nics = [{"name": p[0], "ips": [p[2]]} for p in (l.split() for l in s.get("nics", "").splitlines())
+            if len(p) >= 3 and p[0] != "lo" and p[1] in ("inet", "inet6")]
+    sw = []
+    for ln in s.get("pkgs", "").splitlines():
+        p = ln.split("\t")
+        if len(p) >= 2 and p[0]:
+            sw.append({"name": p[0], "version": p[1], "publisher": "",
+                       "source_name": (p[2] if len(p) > 2 else p[0]) or p[0],
+                       "source_version": (p[3] if len(p) > 3 and p[3] else p[1])})
+    ssh = {k: v for k, v in (l.split(" ", 1) for l in s.get("ssh", "").splitlines() if " " in l)}
+    fw = s.get("fw", "")
+    fw_active = ("Status: active" in fw) or ("running" in fw) or (_int(re.search(r"nft:(\d+)", fw).group(1) if "nft:" in fw else 0) > 5) \
+        or (_int(re.search(r"ipt:(\d+)", fw).group(1) if "ipt:" in fw else 0) > 3)
+    mac = s.get("mac", "")
+    autoupd = [l.strip() for l in s.get("autoupd", "").splitlines()]
+    info = {
+        "os_family": "linux", "hostname": s.get("host", "").strip(), "os_name": osr.get("PRETTY_NAME", "Linux"),
+        "os_id": osr.get("ID", "").lower(), "os_version": osr.get("VERSION_ID", ""), "kernel": s.get("kernel", "").strip(),
+        "manufacturer": hw[0].strip(), "model": hw[1].strip(), "serial": hw[2].strip(),
+        "cpu": cpu.group(1).strip() if cpu else "", "cores": _int(cores.group(1)) if cores else 0,
+        "ram_mb": _int(mem.group(1)) // 1024 if mem else 0, "uptime_s": int(float((s.get("uptime", "0").split() or ["0"])[0])),
+        "disks": disks, "nics": nics, "is_server": True,
+    }
+    sec = {
+        "ssh": ssh, "firewall_active": fw_active, "selinux": mac.splitlines()[0] if mac else "",
+        "apparmor": "apparmor" in mac, "uid0": [x for x in s.get("uid0", "").split() if x],
+        "empty_pw": [x for x in s.get("emptypw", "").split() if x],
+        "updates_pending": _int(s.get("updates")), "reboot_required": s.get("reboot", "").strip() == "yes",
+        "failed_units": [x for x in s.get("failed", "").split() if x],
+        "auto_updates": any(x == "enabled" for x in autoupd),
+        "ntp_sync": s.get("ntp", "").strip() == "yes", "disk_encrypted": _int(s.get("crypt")) > 0,
+        "sudoers": [x for x in s.get("sudoers", "").replace("\n", ",").split(",") if x],
+    }
+    return {"info": info, "security": sec, "software": sw}
+
+
+def parse_macos(stdout: str) -> dict:
+    s = sections(stdout)
+    sv = dict(re.findall(r"^(\w+):\s*(.+)$", s.get("sw", ""), re.M))
+    hw = dict((k.strip(), v.strip()) for k, v in re.findall(r"^\s*([\w /()]+):\s*(.+)$", s.get("hw", ""), re.M))
+    boot = re.search(r"sec\s*=\s*(\d+)", s.get("boot", ""))
+    host = (s.get("host", "").splitlines() + [""])[0].strip()
+    ram = re.search(r"([\d.]+)\s*GB", hw.get("Memory", ""))
+    disks = []
+    for ln in s.get("disks", "").splitlines():
+        p = ln.split()
+        if len(p) >= 6:
+            disks.append({"drive": p[-1], "fs": "apfs", "size_gb": round(_int(p[1]) / 1048576, 1),
+                          "free_gb": round(_int(p[3]) / 1048576, 1)})
+    nics = [{"name": p[0].rstrip(":"), "ips": [p[1]]} for p in (l.split() for l in s.get("nics", "").splitlines())
+            if len(p) == 2 and not p[1].startswith("127.")]
+    sw, seen = [], set()
+    for ln in s.get("apps", "").splitlines():
+        p = ln.split("\t")
+        if p and p[0] and p[0] not in seen:
+            seen.add(p[0])
+            sw.append({"name": p[0], "version": p[1] if len(p) > 1 else "", "publisher": "", "source_name": None,
+                       "source_version": None})
+    for ln in s.get("brew", "").splitlines():
+        p = ln.split()
+        if len(p) >= 2:
+            sw.append({"name": f"brew:{p[0]}", "version": p[-1], "publisher": "Homebrew", "source_name": None,
+                       "source_version": None})
+    fw = s.get("fw", "").lower()
+    au = dict(re.findall(r"(\w+)=(\S*)", s.get("autoupd", "")))
+    info = {
+        "os_family": "macos", "hostname": host or (s.get("host", "").splitlines() or [""])[-1],
+        "os_name": f"{sv.get('ProductName', 'macOS')} {sv.get('ProductVersion', '')}".strip(),
+        "os_version": sv.get("ProductVersion", ""), "build": sv.get("BuildVersion", ""),
+        "manufacturer": "Apple", "model": hw.get("Model Name", "") or hw.get("Model Identifier", ""),
+        "serial": hw.get("Serial Number (system)", ""), "cpu": hw.get("Chip", "") or hw.get("Processor Name", ""),
+        "cores": _int(re.search(r"\d+", hw.get("Total Number of Cores", "0")).group(0)) if re.search(r"\d+", hw.get("Total Number of Cores", "0")) else 0,
+        "ram_mb": int(float(ram.group(1)) * 1024) if ram else 0,
+        "uptime_s": int(time.time()) - int(boot.group(1)) if boot else 0, "disks": disks, "nics": nics, "is_server": False,
+    }
+    sec = {
+        "filevault": "filevault is on" in s.get("fv", "").lower(), "sip": "enabled" in s.get("sip", "").lower(),
+        "gatekeeper": "enabled" in s.get("gk", "").lower(),
+        "firewall": "enabled" in fw.split("stealth")[0] or "state = 1" in fw.split("stealth")[0],
+        "stealth": "stealth mode is on" in fw or "stealth mode enabled" in fw,
+        "auto_check": au.get("AutomaticCheckEnabled") == "1", "auto_install": au.get("AutomaticallyInstallMacOSUpdates") == "1",
+        "critical_updates": au.get("CriticalUpdateInstall") == "1",
+        "remote_login": "on" in s.get("remote", "").lower().split(":")[-1],
+        "mdm_enrolled": bool(re.search(r"MDM enrollment:\s*Yes", s.get("mdm", ""), re.I)),
+        "admins": re.findall(r"[\w.\-]+", s.get("admins", "").split(":", 1)[-1]) if s.get("admins") else [],
+        "guest": s.get("guest", "").strip() == "1",
+    }
+    return {"info": info, "security": sec, "software": sw}
+
+
+# --------------------------------------------------------------------------- entry points
+def collect(device: dict) -> dict:
+    c = connectors.connect(device)
+    try:
+        fam = device["os_family"]
+        if fam == "windows":
+            r = c.run(WIN_SCRIPT, timeout=180)
+            if not r.out.strip():
+                raise connectors.ConnectError(r.err.strip()[:300] or "Empty response from host")
+            return parse_windows(r.out)
+        script, parser = (LINUX_SCRIPT, parse_linux) if fam == "linux" else (MAC_SCRIPT, parse_macos)
+        r = c.run(script, timeout=240, sudo=True)
+        if not r.out.strip() or ("sudo" in r.err and "###os" not in r.out and "###sw" not in r.out):
+            r = c.run(script, timeout=240, sudo=False)  # fall back to unprivileged read
+        if not r.out.strip():
+            raise connectors.ConnectError(r.err.strip()[:300] or "Empty response from host")
+        return parser(r.out)
+    finally:
+        c.close()
+
+
+def store(device_id: int, data: dict) -> None:
+    now = time.time()
+    db.update("devices", device_id, info=json.dumps(data["info"]), security=json.dumps(data["security"]),
+              status="online", last_seen=now, last_scan=now)
+    db.run("DELETE FROM software WHERE device_id=?", (device_id,))
+    cx = db.conn()
+    cx.execute("BEGIN")
+    try:
+        cx.executemany(
+            "INSERT INTO software(device_id,name,version,publisher,source_name,source_version) VALUES(?,?,?,?,?,?)",
+            [(device_id, s["name"], s["version"], s["publisher"], s["source_name"], s["source_version"])
+             for s in data["software"]])
+        cx.execute("COMMIT")
+    except Exception:
+        cx.execute("ROLLBACK")
+        raise
+
+
+def scan_device(device: dict) -> dict:
+    try:
+        data = collect(device)
+    except Exception as e:
+        db.update("devices", device["id"], status="offline")
+        raise
+    store(device["id"], data)
+    return data

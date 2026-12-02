@@ -1,0 +1,259 @@
+"""Active Directory management + security hygiene audit over LDAP/LDAPS (ldap3)."""
+import datetime as dt
+import ssl
+import time
+
+import ldap3
+from ldap3.utils.conv import escape_filter_chars
+
+from . import db, security
+
+USER_ATTRS = ["sAMAccountName", "displayName", "mail", "userAccountControl", "lastLogonTimestamp", "pwdLastSet",
+              "lockoutTime", "memberOf", "whenCreated", "distinguishedName", "department", "title", "description",
+              "servicePrincipalName", "adminCount"]
+COMP_ATTRS = ["name", "dNSHostName", "operatingSystem", "operatingSystemVersion", "lastLogonTimestamp",
+              "userAccountControl", "distinguishedName", "whenCreated"]
+UAC = {"DISABLED": 0x2, "LOCKOUT": 0x10, "PASSWD_NOTREQD": 0x20, "DONT_EXPIRE": 0x10000, "TRUSTED_FOR_DELEGATION": 0x80000,
+       "DONT_REQ_PREAUTH": 0x400000, "SERVER_TRUST": 0x2000}
+PRIV_GROUPS = ["Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators", "Account Operators",
+               "Backup Operators", "Server Operators"]
+
+
+class ADError(Exception):
+    pass
+
+
+def get_config() -> dict | None:
+    return db.get_setting("ad_config")
+
+
+def public_config() -> dict:
+    c = dict(get_config() or {})
+    c.pop("bind_password", None)
+    c["has_password"] = bool((get_config() or {}).get("bind_password"))
+    return c
+
+
+def save_config(cfg: dict) -> None:
+    old = get_config() or {}
+    pw = cfg.get("bind_password")
+    sealed = security.seal({"p": pw}).decode() if pw else old.get("bind_password", "")
+    db.set_setting("ad_config", {
+        "server": cfg["server"].strip(), "port": int(cfg.get("port") or (636 if cfg.get("use_ssl", True) else 389)),
+        "use_ssl": bool(cfg.get("use_ssl", True)), "verify_tls": bool(cfg.get("verify_tls", True)),
+        "base_dn": cfg["base_dn"].strip(), "bind_user": cfg["bind_user"].strip(), "bind_password": sealed})
+
+
+def connect() -> ldap3.Connection:
+    cfg = get_config()
+    if not cfg:
+        raise ADError("Active Directory is not configured (Settings -> Active Directory)")
+    tls = ldap3.Tls(validate=ssl.CERT_REQUIRED if cfg.get("verify_tls", True) else ssl.CERT_NONE,
+                    version=ssl.PROTOCOL_TLS_CLIENT) if cfg["use_ssl"] else None
+    server = ldap3.Server(cfg["server"], port=cfg["port"], use_ssl=cfg["use_ssl"], tls=tls,
+                          get_info=ldap3.NONE, connect_timeout=8)
+    pw = security.unseal(cfg["bind_password"].encode())["p"]
+    try:
+        c = ldap3.Connection(server, user=cfg["bind_user"], password=pw, authentication=ldap3.SIMPLE,
+                             auto_bind=True, receive_timeout=30, raise_exceptions=False)
+    except ldap3.core.exceptions.LDAPException as e:
+        raise ADError(f"LDAP connection failed: {e}")
+    return c
+
+
+# --------------------------------------------------------------------------- value helpers
+def _i(v, default=0) -> int:
+    if isinstance(v, list):
+        v = v[0] if v else default
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _ts(v):
+    """AD FILETIME / datetime / generalized-time -> epoch seconds or None."""
+    if isinstance(v, list):
+        v = v[0] if v else None
+    if v in (None, "", 0, "0", "9223372036854775807", 9223372036854775807):
+        return None
+    if isinstance(v, dt.datetime):
+        return v.timestamp() if v.tzinfo else v.replace(tzinfo=dt.timezone.utc).timestamp()
+    try:
+        n = int(v)
+        return None if n <= 0 else n / 1e7 - 11644473600
+    except (TypeError, ValueError):
+        pass
+    try:
+        return dt.datetime.strptime(str(v)[:14], "%Y%m%d%H%M%S").replace(tzinfo=dt.timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def _s(v) -> str:
+    if isinstance(v, list):
+        v = v[0] if v else ""
+    return "" if v is None else str(v)
+
+
+def _search(c, flt, attrs, limit=500, base=None):
+    cfg = get_config()
+    out = []
+    gen = c.extend.standard.paged_search(base or cfg["base_dn"], flt, attributes=attrs, paged_size=500, generator=True)
+    for e in gen:
+        if e.get("type") == "searchResEntry":
+            out.append(e)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def _user_row(e) -> dict:
+    a = e["attributes"]
+    uac = _i(a.get("userAccountControl"))
+    return {"sam": _s(a.get("sAMAccountName")), "name": _s(a.get("displayName")), "mail": _s(a.get("mail")),
+            "dn": e["dn"], "enabled": not uac & UAC["DISABLED"], "locked": _ts(a.get("lockoutTime")) is not None,
+            "pwd_never_expires": bool(uac & UAC["DONT_EXPIRE"]), "last_logon": _ts(a.get("lastLogonTimestamp")),
+            "pwd_last_set": _ts(a.get("pwdLastSet")), "department": _s(a.get("department")), "title": _s(a.get("title")),
+            "groups": [g.split(",")[0][3:] for g in (a.get("memberOf") or [])][:50], "created": _ts(a.get("whenCreated"))}
+
+
+# --------------------------------------------------------------------------- queries
+def test() -> dict:
+    c = connect()
+    try:
+        r = c.search(get_config()["base_dn"], "(objectClass=domain)", search_scope=ldap3.BASE, attributes=["name"])
+        return {"ok": True, "tls": bool(c.tls_started or get_config()["use_ssl"]), "domain": _s(c.entries[0].name) if c.entries else ""}
+    finally:
+        c.unbind()
+
+
+def search_users(q: str = "", limit: int = 200) -> list[dict]:
+    c = connect()
+    try:
+        base = "(&(objectCategory=person)(objectClass=user)"
+        if q:
+            e = escape_filter_chars(q)
+            base += f"(|(sAMAccountName=*{e}*)(displayName=*{e}*)(mail=*{e}*))"
+        return [_user_row(e) for e in _search(c, base + ")", USER_ATTRS, limit)]
+    finally:
+        c.unbind()
+
+
+def _find_user(c, sam: str) -> dict:
+    res = _search(c, f"(&(objectCategory=person)(objectClass=user)(sAMAccountName={escape_filter_chars(sam)}))", USER_ATTRS, 1)
+    if not res:
+        raise ADError(f"User {sam} not found")
+    return res[0]
+
+
+def user_action(sam: str, action: str, value: str | None = None, must_change: bool = True) -> str:
+    c = connect()
+    try:
+        e = _find_user(c, sam)
+        dn, uac = e["dn"], _i(e["attributes"].get("userAccountControl"))
+        if action == "unlock":
+            ok = c.modify(dn, {"lockoutTime": [(ldap3.MODIFY_REPLACE, [0])]})
+        elif action in ("enable", "disable"):
+            new = (uac & ~UAC["DISABLED"]) if action == "enable" else (uac | UAC["DISABLED"])
+            ok = c.modify(dn, {"userAccountControl": [(ldap3.MODIFY_REPLACE, [new])]})
+        elif action == "reset_password":
+            if not (get_config()["use_ssl"] or c.tls_started):
+                raise ADError("Password changes require LDAPS (enable SSL in AD settings)")
+            if not value or len(value) < 12:
+                raise ADError("Password must be at least 12 characters")
+            ok = c.extend.microsoft.modify_password(dn, value)
+            if ok and must_change:
+                c.modify(dn, {"pwdLastSet": [(ldap3.MODIFY_REPLACE, [0])]})
+        else:
+            raise ADError("Unknown action")
+        if not ok:
+            raise ADError(f"Directory refused the change: {c.result.get('description')} {c.result.get('message', '')}".strip())
+        return f"{action} succeeded for {sam}"
+    finally:
+        c.unbind()
+
+
+def search_groups(q: str = "", limit: int = 200) -> list[dict]:
+    c = connect()
+    try:
+        flt = "(objectClass=group)" if not q else f"(&(objectClass=group)(cn=*{escape_filter_chars(q)}*))"
+        return [{"name": _s(e["attributes"].get("cn")), "dn": e["dn"], "description": _s(e["attributes"].get("description")),
+                 "members": len(e["attributes"].get("member") or [])}
+                for e in _search(c, flt, ["cn", "description", "member"], limit)]
+    finally:
+        c.unbind()
+
+
+def group_members(group_dn: str, limit: int = 500) -> list[dict]:
+    c = connect()
+    try:
+        flt = f"(&(objectCategory=person)(objectClass=user)(memberOf:1.2.840.113556.1.4.1941:={escape_filter_chars(group_dn)}))"
+        return [_user_row(e) for e in _search(c, flt, USER_ATTRS, limit)]
+    finally:
+        c.unbind()
+
+
+def group_membership(sam: str, group_dn: str, add: bool) -> str:
+    c = connect()
+    try:
+        e = _find_user(c, sam)
+        fn = c.extend.microsoft.add_members_to_groups if add else c.extend.microsoft.remove_members_from_groups
+        if not fn([e["dn"]], group_dn):
+            raise ADError(f"Directory refused: {c.result.get('description')}")
+        return f"{'Added' if add else 'Removed'} {sam}"
+    finally:
+        c.unbind()
+
+
+def search_computers(q: str = "", limit: int = 300) -> list[dict]:
+    c = connect()
+    try:
+        flt = "(objectCategory=computer)" if not q else f"(&(objectCategory=computer)(name=*{escape_filter_chars(q)}*))"
+        rows = []
+        for e in _search(c, flt, COMP_ATTRS, limit):
+            a = e["attributes"]
+            rows.append({"name": _s(a.get("name")), "dns": _s(a.get("dNSHostName")), "os": _s(a.get("operatingSystem")),
+                         "os_version": _s(a.get("operatingSystemVersion")), "last_logon": _ts(a.get("lastLogonTimestamp")),
+                         "enabled": not _i(a.get("userAccountControl")) & UAC["DISABLED"], "dn": e["dn"]})
+        return rows
+    finally:
+        c.unbind()
+
+
+# --------------------------------------------------------------------------- security audit
+def audit(stale_days: int = 90) -> dict:
+    c = connect()
+    try:
+        cutoff = time.time() - stale_days * 86400
+        users = [_user_row(e) for e in _search(c, "(&(objectCategory=person)(objectClass=user))", USER_ATTRS, 20000)]
+        comps = search_computers("", 20000)
+
+        def bits(flt):
+            return [_s(e["attributes"].get("sAMAccountName") or e["attributes"].get("name"))
+                    for e in _search(c, flt, ["sAMAccountName", "name"], 2000)]
+
+        def ldap_bit(mask):
+            return f"(userAccountControl:1.2.840.113556.1.4.803:={mask})"
+        base_u = "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))"
+        priv = {}
+        for g in PRIV_GROUPS:
+            gs = _search(c, f"(&(objectClass=group)(cn={escape_filter_chars(g)}))", ["cn"], 1)
+            if gs:
+                priv[g] = [u["sam"] for u in group_members(gs[0]["dn"], 1000)]
+        findings = {
+            "stale_users": [u["sam"] for u in users if u["enabled"] and (u["last_logon"] or 0) < cutoff],
+            "stale_computers": [x["name"] for x in comps if x["enabled"] and (x["last_logon"] or 0) < cutoff],
+            "password_never_expires": [u["sam"] for u in users if u["enabled"] and u["pwd_never_expires"]],
+            "password_not_required": bits(base_u + ldap_bit(UAC["PASSWD_NOTREQD"]) + ")"),
+            "no_kerberos_preauth": bits(base_u + ldap_bit(UAC["DONT_REQ_PREAUTH"]) + ")"),
+            "kerberoastable_users": bits(base_u + "(servicePrincipalName=*)(!(sAMAccountName=krbtgt)))"),
+            "unconstrained_delegation": bits("(&(objectCategory=computer)(userAccountControl:1.2.840.113556.1.4.803:=524288)"
+                                             "(!(userAccountControl:1.2.840.113556.1.4.803:=8192)))"),
+            "locked_out": [u["sam"] for u in users if u["locked"]],
+            "legacy_os_computers": [x["name"] for x in comps if any(k in x["os"] for k in ("2003", "2008", "XP", "Vista", "Windows 7", "2012"))],
+        }
+        return {"summary": {"users": len(users), "enabled_users": sum(u["enabled"] for u in users), "computers": len(comps)},
+                "privileged_groups": priv, "findings": findings, "stale_days": stale_days}
+    finally:
+        c.unbind()
