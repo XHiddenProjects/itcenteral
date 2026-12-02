@@ -138,9 +138,17 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with: { subject-path: "artifacts/itcenteral-*" }
 
+      - name: Release notes from CHANGELOG.md
+        run: |
+          VER="${VERSION#v}"
+          awk -v v="$VER" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > release-notes.md
+          [ -s release-notes.md ] || echo "See CHANGELOG.md for details." > release-notes.md
+          cat release-notes.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
+          body_path: release-notes.md
           generate_release_notes: true
           fail_on_unmatched_files: true

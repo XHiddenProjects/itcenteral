@@ -2,17 +2,39 @@
 import base64
 import hashlib
 import io
+import logging
 import shlex
 import socket
 from dataclasses import dataclass
 
 import paramiko
 
-from . import db, security
+from . import db, network, security
+
+logger = logging.getLogger("itcenteral.connectors")
 
 
 class ConnectError(Exception):
     pass
+
+
+def _why(e: BaseException) -> str:
+    """Non-sensitive reason for a transport failure; the full error goes to the server log only."""
+    if isinstance(e, paramiko.ssh_exception.NoValidConnectionsError):
+        return "connection refused or host unreachable"
+    if isinstance(e, paramiko.SSHException):
+        return "SSH protocol error (is the target running an SSH server?)"
+    try:
+        import requests
+        if isinstance(e, requests.exceptions.SSLError):
+            return "TLS certificate could not be validated (lab hosts: enable 'Allow self-signed certificate')"
+        if isinstance(e, (requests.exceptions.ConnectTimeout, requests.exceptions.ReadTimeout)):
+            return "connection timed out"
+        if isinstance(e, requests.exceptions.ConnectionError):
+            return "could not connect (check address, port and firewall)"
+    except ImportError:
+        pass
+    return network.safe_error(e)
 
 
 @dataclass
@@ -72,7 +94,8 @@ class SSHConnector:
         except paramiko.AuthenticationException:
             raise ConnectError("SSH authentication failed")
         except (socket.error, paramiko.SSHException) as e:
-            raise ConnectError(f"SSH connection failed: {e}")
+            logger.warning("SSH connect to %s failed: %r", device["address"], e)
+            raise ConnectError("SSH connection failed: " + _why(e))
         self.is_root = cred["username"] == "root"
 
     def run(self, cmd: str, timeout: int = 60, sudo: bool = False) -> Result:
@@ -93,7 +116,8 @@ class SSHConnector:
             err = e.read().decode("utf-8", "replace")
             return Result(o.channel.recv_exit_status(), out, err)
         except (socket.timeout, paramiko.SSHException) as ex:
-            return Result(124, "", f"Command failed or timed out: {ex}")
+            logger.warning("SSH command on %s failed: %r", self.device["address"], ex)
+            return Result(124, "", "Command failed or timed out")
 
     def close(self) -> None:
         self.client.close()
@@ -121,7 +145,8 @@ class WinRMConnector:
         except wx.InvalidCredentialsError:
             raise ConnectError("WinRM authentication failed")
         except Exception as e:
-            raise ConnectError(f"WinRM connection failed: {e}")
+            logger.warning("WinRM request to %s failed: %r", self.device["address"], e)
+            raise ConnectError("WinRM connection failed: " + _why(e))
 
     def close(self) -> None:
         pass

@@ -71,7 +71,7 @@ SSH host keys are pinned on first connect; a changed key is refused until an adm
 ## Releasing and updating
 
 1. Create the GitHub repo, push this project, set `ITCENTERAL_REPO` (or Settings → Updates) to `owner/name`.
-2. `git tag v1.1.0 && git push --tags` → **Build & Release** workflow:
+2. Move the `Unreleased` entries in `CHANGELOG.md` under the new version heading, then `git tag v0.0.2 && git push --tags` → **Build & Release** workflow:
    tests → freezes the backend with PyInstaller → smoke-tests it → builds Windows (NSIS + MSI), macOS (DMG + ZIP, Apple Silicon), Linux (AppImage + deb) → publishes the Release with `latest*.yml` (desktop auto-update), `itcenteral-update-<ver>.zip` + `SHA256SUMS.txt` (source/server self-update) and build-provenance attestations.
 3. Running installs update themselves: the desktop app via electron-updater; server installs from **Settings → Updates**. Git checkouts are told to `git pull`.
 
@@ -90,7 +90,7 @@ Layout: `backend/app` (FastAPI engines), `frontend` (dependency-free UI), `elect
 
 ## Community
 
-[Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md) · issue and pull request templates live in `.github/`.
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md) · issue and pull request templates live in `.github/`.
 
 ## License
 

@@ -1,5 +1,6 @@
 """Active Directory management + security hygiene audit over LDAP/LDAPS (ldap3)."""
 import datetime as dt
+import logging
 import ssl
 import time
 
@@ -17,6 +18,9 @@ UAC = {"DISABLED": 0x2, "LOCKOUT": 0x10, "PASSWD_NOTREQD": 0x20, "DONT_EXPIRE": 
        "DONT_REQ_PREAUTH": 0x400000, "SERVER_TRUST": 0x2000}
 PRIV_GROUPS = ["Domain Admins", "Enterprise Admins", "Schema Admins", "Administrators", "Account Operators",
                "Backup Operators", "Server Operators"]
+
+
+logger = logging.getLogger("itcenteral.ad")
 
 
 class ADError(Exception):
@@ -57,7 +61,8 @@ def connect() -> ldap3.Connection:
         c = ldap3.Connection(server, user=cfg["bind_user"], password=pw, authentication=ldap3.SIMPLE,
                              auto_bind=True, receive_timeout=30, raise_exceptions=False)
     except ldap3.core.exceptions.LDAPException as e:
-        raise ADError(f"LDAP connection failed: {e}")
+        logger.warning("LDAP connection to %s failed: %r", cfg["server"], e)
+        raise ADError("LDAP connection failed (check the server name, port, TLS setting and bind credentials)")
     return c
 
 

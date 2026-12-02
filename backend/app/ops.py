@@ -5,6 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import actions, ad, collectors, compliance, connectors, db, network, updater, vulns
+from .errors import UserError
 from .config import MAX_WORKERS
 
 _pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="task")
@@ -34,7 +35,7 @@ def submit(kind: str, target: str, fn, actor: str = "system") -> int:
 def get_device(dev_id: int) -> dict:
     d = db.one("SELECT * FROM devices WHERE id=?", (dev_id,))
     if not d:
-        raise ValueError("Device not found")
+        raise UserError("Device not found")
     return d
 
 
@@ -86,7 +87,7 @@ def fleet(op, dev_ids: list[int], log, workers: int = 8) -> None:
 def apply_policy(policy_id: int, log) -> None:
     p = db.one("SELECT * FROM mdm_policies WHERE id=?", (policy_id,))
     if not p:
-        raise ValueError("Policy not found")
+        raise UserError("Policy not found")
     checks = json.loads(p["checks"] or "[]")
     tags = {t.strip().lower() for t in (p["tag_filter"] or "").split(",") if t.strip()}
     devs = db.q("SELECT * FROM devices WHERE (?='' OR os_family=?)", (p["os_family"] or "", p["os_family"] or ""))
@@ -145,7 +146,7 @@ def _run_job(job: dict) -> None:
         elif kind == "update_check":
             log(json.dumps({k: v for k, v in updater.check().items() if k in ("latest", "available")}))
         else:
-            raise ValueError(f"Unknown job kind {kind}")
+            raise UserError(f"Unknown job kind {kind}")
     submit(f"job:{kind}", job["name"] or kind, body)
     db.update("jobs", job["id"], last_run=time.time(), last_status="started")
 

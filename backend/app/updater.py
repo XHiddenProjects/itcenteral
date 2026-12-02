@@ -6,6 +6,7 @@ Packaged desktop installs: the Electron shell uses electron-updater against the 
 only reports availability and the right installer link.
 """
 import hashlib
+import logging
 import os
 import platform
 import shutil
@@ -26,6 +27,9 @@ from .version import __version__
 BACKUPS = DATA_DIR / "backups"
 STAGING = DATA_DIR / "updates"
 REPO_RE = r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$"
+
+
+logger = logging.getLogger("itcenteral.updater")
 
 
 class UpdateError(Exception):
@@ -75,7 +79,8 @@ def check() -> dict:
     try:
         resp = requests.get(f"https://api.github.com/repos/{r}/releases/latest", headers=_headers(), timeout=15)
     except requests.RequestException as e:
-        raise UpdateError(f"Could not reach GitHub: {e}")
+        logger.warning("GitHub release check failed: %r", e)
+        raise UpdateError("Could not reach GitHub (check network access and the repository setting)")
     if resp.status_code == 404:
         raise UpdateError("No published release found (or repository is private - add an access token).")
     if resp.status_code in (403, 429):
@@ -171,7 +176,8 @@ def apply() -> dict:
                 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(req_old)], check=True, timeout=900)
     except Exception as e:
         _restore(bdir)
-        raise UpdateError(f"Update failed and was rolled back: {e}")
+        logger.error("Update failed and was rolled back: %r", e)
+        raise UpdateError("Update failed and was rolled back (details are in the server log)")
     shutil.rmtree(work, ignore_errors=True)
     schedule_restart()
     return {"updated_to": ver, "restarting": True}

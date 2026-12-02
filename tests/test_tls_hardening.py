@@ -125,3 +125,56 @@ def test_api_snmp_error_has_no_internal_details(client, tech, monkeypatch):
     monkeypatch.setattr(network, "snmp_get", lambda *a, **k: (_ for _ in ()).throw(socket.timeout()))
     r = client.post(f"/api/network/assets/{aid}/snmp", headers=tech, json={"community": "public"})
     assert r.status_code == 502 and "No SNMP response" in r.json()["detail"]
+
+
+# ---- error text from libraries must never reach API responses -------------------------------------------------
+def test_library_valueerror_is_not_echoed(client, tech, monkeypatch):
+    from app import network as net
+
+    def boom(*a, **k):
+        raise ValueError("invalid literal for int() with base 10: '/opt/secret/path'")
+    monkeypatch.setattr(net, "parse_scope", boom)
+    r = client.post("/api/network/discover", headers=tech, json={"cidr": "10.0.0.0/24"})
+    assert r.status_code == 400 and r.json()["detail"] == "Invalid request"
+
+
+def test_own_validation_messages_still_shown(client, tech):
+    r = client.post("/api/network/discover", headers=tech, json={"cidr": "8.8.8.0/24"})
+    assert r.status_code == 400 and "Public ranges are blocked" in r.json()["detail"]
+
+
+def test_connector_errors_are_sanitized(monkeypatch):
+    import paramiko
+    from app import connectors
+
+    class FakeClient:
+        def set_missing_host_key_policy(self, p): pass
+        def connect(self, **k): raise paramiko.SSHException("internal banner /etc/ssh/secret_key failure")
+    monkeypatch.setattr(connectors.paramiko, "SSHClient", lambda: FakeClient())
+    dev = {"id": 1, "address": "10.0.0.1", "port": 22, "os_family": "linux", "protocol": "ssh"}
+    with pytest.raises(connectors.ConnectError) as ei:
+        connectors.SSHConnector(dev, {"kind": "ssh_password", "username": "u", "password": "p"})
+    assert "secret_key" not in str(ei.value) and "SSH connection failed" in str(ei.value)
+
+
+def test_ad_and_update_errors_are_sanitized(monkeypatch):
+    import ldap3
+    from app import ad, updater
+    monkeypatch.setattr(ad, "get_config", lambda: {"server": "dc", "port": 636, "use_ssl": True, "verify_tls": True,
+                                                   "base_dn": "DC=x", "bind_user": "u", "bind_password": "x"})
+    monkeypatch.setattr(ad.security, "unseal", lambda b: {"p": "pw"})
+
+    def boom(*a, **k):
+        raise ldap3.core.exceptions.LDAPSocketOpenError("socket ssl wrapping error: /usr/lib/secret")
+    monkeypatch.setattr(ad.ldap3, "Connection", boom)
+    with pytest.raises(ad.ADError) as ei:
+        ad.connect()
+    assert "secret" not in str(ei.value)
+
+    import requests
+    from app import db
+    db.set_setting("update_repo", "acme/itcenteral")
+    monkeypatch.setattr(updater.requests, "get", lambda *a, **k: (_ for _ in ()).throw(requests.ConnectionError("proxy 10.9.8.7 secret")))
+    with pytest.raises(updater.UpdateError) as ei:
+        updater.check()
+    assert "10.9.8.7" not in str(ei.value) and "Could not reach GitHub" in str(ei.value)

@@ -2,7 +2,6 @@
 import concurrent.futures as cf
 import datetime as dt
 import ipaddress
-import logging
 import platform
 import re
 import socket
@@ -14,8 +13,7 @@ import requests
 from cryptography import x509
 
 from .config import ALLOW_PUBLIC_SCAN
-
-logger = logging.getLogger("itcenteral")
+from .errors import UserError
 
 PROBE_PORTS = [22, 80, 135, 139, 443, 445, 548, 3389, 5985, 5986, 8080]
 MAX_HOSTS = 4096
@@ -27,13 +25,13 @@ def parse_scope(cidr: str) -> list[str]:
     try:
         net = ipaddress.ip_network(cidr.strip(), strict=False)
     except ValueError:
-        raise ValueError("Invalid CIDR, e.g. 192.168.1.0/24")
+        raise UserError("Invalid CIDR, e.g. 192.168.1.0/24")
     if net.version != 4:
-        raise ValueError("Only IPv4 scopes are supported")
+        raise UserError("Only IPv4 scopes are supported")
     if net.num_addresses > MAX_HOSTS:
-        raise ValueError(f"Scope too large (max {MAX_HOSTS} addresses, i.e. /20)")
+        raise UserError(f"Scope too large (max {MAX_HOSTS} addresses, i.e. /20)")
     if not ALLOW_PUBLIC_SCAN and not (net.is_private or net.is_link_local):
-        raise ValueError("Public ranges are blocked. Set ITCENTERAL_ALLOW_PUBLIC_SCAN=1 only for networks you own.")
+        raise UserError("Public ranges are blocked. Set ITCENTERAL_ALLOW_PUBLIC_SCAN=1 only for networks you own.")
     return [str(h) for h in (net.hosts() if net.num_addresses > 2 else net)]
 
 
@@ -172,7 +170,7 @@ def snmp_parse(data: bytes) -> dict[str, str]:
     _, _, j = _read(pdu, 0)  # request id
     _, err, j = _read(pdu, j)
     if int.from_bytes(err, "big"):
-        raise ValueError(f"SNMP error status {int.from_bytes(err, 'big')}")
+        raise UserError(f"SNMP error status {int.from_bytes(err, 'big')}")
     _, _, j = _read(pdu, j)  # error index
     _, vbs, _ = _read(pdu, j)
     out, k = {}, 0
@@ -229,7 +227,7 @@ def safe_error(e: BaseException) -> str:
 def _check_host(host: str) -> str:
     host = host.strip()
     if not HOST_RE.match(host):
-        raise ValueError("Invalid host")
+        raise UserError("Invalid host")
     return host
 
 
@@ -251,22 +249,21 @@ def tls_check(host: str, port: int = 443, timeout: float = 6.0) -> dict:
     except x509.ExtensionNotFound:
         san = []
     days = (after - dt.datetime.now(dt.timezone.utc)).days
-    trusted = True
+    trusted, trust_err = True, ""
     try:  # second handshake with real verification
         c2 = ssl.create_default_context()
         c2.minimum_version = ssl.TLSVersion.TLSv1_2
         with socket.create_connection((host, port), timeout) as s, c2.wrap_socket(s, server_hostname=host):
             pass
-    except ssl.SSLError:
-        trusted = False
-        logger.debug("TLS trust verification failed for %s:%s", host, port, exc_info=True)
+    except ssl.SSLError as e:
+        trusted, trust_err = False, getattr(e, "reason", str(e)) or str(e)
     warnings = []
     if days < 0:
         warnings.append("Certificate expired")
     elif days < 30:
         warnings.append(f"Expires in {days} days")
     if not trusted:
-        warnings.append("Not trusted")
+        warnings.append(f"Not trusted: {trust_err}")
     return {"host": host, "port": port, "subject": cert.subject.rfc4514_string(), "issuer": cert.issuer.rfc4514_string(),
             "san": san[:20], "not_before": before.isoformat(), "not_after": after.isoformat(), "days_left": days,
             "protocol": proto, "cipher": cipher, "trusted": trusted, "warnings": warnings}
@@ -290,7 +287,7 @@ def check_monitor(kind: str, target: str, port: int | None = None) -> tuple[str,
             return "up", round((time.time() - t0) * 1000, 1), ""
         if kind == "http":
             if not re.match(r"^https?://", target):
-                raise ValueError("URL must start with http:// or https://")
+                raise UserError("URL must start with http:// or https://")
             r = requests.get(target, timeout=8, allow_redirects=True)
             ok = r.status_code < 400
             return ("up" if ok else "down"), round((time.time() - t0) * 1000, 1), f"HTTP {r.status_code}"

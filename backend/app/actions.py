@@ -8,13 +8,14 @@ import re
 import shlex
 
 from . import compliance, connectors
+from .errors import UserError
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_.@\-: ]{1,128}$")
 
 
 def _name(v: str) -> str:
     if not v or not NAME_RE.match(v):
-        raise ValueError("Invalid name")
+        raise UserError("Invalid name")
     return v
 
 
@@ -111,10 +112,10 @@ def catalog(os_family: str) -> list[dict]:
 def build(action: str, os_family: str, params: dict) -> tuple[str, dict]:
     spec = ACTIONS.get(action)
     if not spec or os_family not in spec:
-        raise ValueError("Unknown action for this OS")
+        raise UserError("Unknown action for this OS")
     for prm in spec["params"]:
         if prm.get("required") and not params.get(prm["name"]):
-            raise ValueError(f"Missing parameter: {prm['name']}")
+            raise UserError(f"Missing parameter: {prm['name']}")
     return spec[os_family](params), spec
 
 
@@ -129,7 +130,7 @@ def execute(device: dict, action: str, params: dict) -> connectors.Result:
 
 def run_script(device: dict, script: str, timeout: int = 300) -> connectors.Result:
     if len(script) > 20000:
-        raise ValueError("Script too large")
+        raise UserError("Script too large")
     c = connectors.connect(device)
     try:
         return c.run(script, timeout=timeout, sudo=True)
@@ -140,7 +141,7 @@ def run_script(device: dict, script: str, timeout: int = 300) -> connectors.Resu
 def remediate(device: dict, check_id: str) -> connectors.Result:
     cmd = compliance.remediation_command(check_id)
     if not cmd or compliance.CHECKS[check_id][0] != device["os_family"]:
-        raise ValueError("No automated remediation for this check")
+        raise UserError("No automated remediation for this check")
     c = connectors.connect(device)
     try:
         return c.run(cmd, timeout=120, sudo=True)

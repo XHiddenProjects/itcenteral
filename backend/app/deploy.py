@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import connectors, db
+from .errors import UserError
 from .config import MAX_WORKERS
 
 PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+:@/\-=]{0,127}$")
@@ -31,26 +32,26 @@ _pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
 
 def validate_defs(defs: dict) -> None:
     if not isinstance(defs, dict) or not defs:
-        raise ValueError("Package needs at least one OS definition")
+        raise UserError("Package needs at least one OS definition")
     for fam, d in defs.items():
         if fam not in TYPES:
-            raise ValueError(f"Unknown OS family: {fam}")
+            raise UserError(f"Unknown OS family: {fam}")
         t = d.get("type")
         if t not in TYPES[fam]:
-            raise ValueError(f"{fam}: type must be one of {TYPES[fam]}")
+            raise UserError(f"{fam}: type must be one of {TYPES[fam]}")
         if t in ("msi", "exe", "pkg_url"):
             if not URL_RE.match(d.get("url", "")):
-                raise ValueError(f"{fam}: url must be https and contain no shell metacharacters")
+                raise UserError(f"{fam}: url must be https and contain no shell metacharacters")
             if not SHA_RE.match(d.get("sha256", "")):
-                raise ValueError(f"{fam}: sha256 (64 hex chars) is required for downloaded installers")
+                raise UserError(f"{fam}: sha256 (64 hex chars) is required for downloaded installers")
             if d.get("args") and not ARGS_RE.match(d["args"]):
-                raise ValueError(f"{fam}: installer args contain unsupported characters")
+                raise UserError(f"{fam}: installer args contain unsupported characters")
         elif t in ("pkg", "choco", "winget", "brew"):
             if not PKG_RE.match(d.get("name", "")):
-                raise ValueError(f"{fam}: invalid package name")
+                raise UserError(f"{fam}: invalid package name")
         elif t in ("ps", "script"):
             if not d.get("script") or len(d["script"]) > 20000:
-                raise ValueError(f"{fam}: script missing or too large")
+                raise UserError(f"{fam}: script missing or too large")
 
 
 def build_command(fam: str, d: dict, action: str) -> str:
@@ -64,7 +65,7 @@ def build_command(fam: str, d: dict, action: str) -> str:
                   f"if((Get-FileHash $f -Algorithm SHA256).Hash -ne '{d['sha256'].upper()}'){{Remove-Item $f -Force;throw 'SHA256 mismatch - aborting'}};")
             if action == "uninstall":
                 if t != "msi":
-                    raise ValueError("Uninstall for exe packages requires a 'ps' definition")
+                    raise UserError("Uninstall for exe packages requires a 'ps' definition")
                 return dl + "$p=Start-Process msiexec.exe -ArgumentList @('/x',$f,'/qn','/norestart') -Wait -PassThru;Remove-Item $f -Force;exit $p.ExitCode"
             run = (f"$p=Start-Process msiexec.exe -ArgumentList @('/i',$f,{','.join(repr(a) for a in args.split())}) -Wait -PassThru;"
                    if t == "msi" else
@@ -92,7 +93,7 @@ def build_command(fam: str, d: dict, action: str) -> str:
     if fam == "macos":
         if t == "pkg_url":
             if action != "install" and action != "update":
-                raise ValueError("Uninstall for pkg packages requires a 'script' definition")
+                raise UserError("Uninstall for pkg packages requires a 'script' definition")
             return (f"f=$(mktemp /tmp/od_XXXXXX.pkg) && curl -fsSL -o \"$f\" {shlex.quote(d['url'])} && "
                     f"echo '{d['sha256'].lower()}  '\"$f\" | shasum -a 256 -c - && installer -pkg \"$f\" -target /; rc=$?; rm -f \"$f\"; exit $rc")
         if t == "brew":
@@ -101,7 +102,7 @@ def build_command(fam: str, d: dict, action: str) -> str:
             return (f"B=$(ls /opt/homebrew/bin/brew /usr/local/bin/brew 2>/dev/null | head -1); [ -n \"$B\" ] || {{ echo 'Homebrew not installed'; exit 3; }}; "
                     f"O=$(stat -f%Su \"$(dirname \"$B\")\"); sudo -u \"$O\" \"$B\" {verb} {n}")
         return d["script"]
-    raise ValueError("Unsupported OS")
+    raise UserError("Unsupported OS")
 
 
 def _run_one(dep_id: int, run_id: int, device: dict, defs: dict, action: str) -> None:
@@ -109,7 +110,7 @@ def _run_one(dep_id: int, run_id: int, device: dict, defs: dict, action: str) ->
     try:
         d = defs.get(device["os_family"])
         if not d:
-            raise ValueError(f"Package has no definition for {device['os_family']}")
+            raise UserError(f"Package has no definition for {device['os_family']}")
         cmd = build_command(device["os_family"], d, action)
         c = connectors.connect(device)
         try:
@@ -132,7 +133,7 @@ def _run_one(dep_id: int, run_id: int, device: dict, defs: dict, action: str) ->
 
 def start(package: dict, action: str, devices: list[dict], actor: str) -> int:
     if action not in ("install", "update", "uninstall"):
-        raise ValueError("Bad action")
+        raise UserError("Bad action")
     defs = json.loads(package["defs"])
     dep_id = db.insert("deployments", package_id=package["id"], package_name=package["name"], action=action,
                        created_by=actor, created=time.time(), status="running")

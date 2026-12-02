@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import actions, ad, collectors, compliance, connectors, db, deploy, network, ops, security, updater, vulns
+from .errors import UserError
 from .config import APP_NAME, FRONTEND_DIR, HOST, PORT
 from .security import current_user, require
 from .version import __version__
@@ -54,7 +55,10 @@ async def security_headers(request: Request, call_next):
 
 @app.exception_handler(ValueError)
 async def value_error(_, e: ValueError):
-    return JSONResponse({"detail": str(e)}, status_code=400)
+    if isinstance(e, UserError):  # our own validation message, written for users
+        return JSONResponse({"detail": str(e)}, status_code=400)
+    logger.warning("Unexpected ValueError: %r", e)  # a library error: never echo it to the client
+    return JSONResponse({"detail": "Invalid request"}, status_code=400)
 
 
 @app.exception_handler(connectors.ConnectError)
