@@ -206,6 +206,22 @@ def snmp_get(host: str, community: str = "public", timeout: float = 2.0, version
     return res
 
 
+# --------------------------------------------------------------------------- errors
+def safe_error(e: BaseException) -> str:
+    """Short, non-sensitive description of a network failure suitable for API responses."""
+    if isinstance(e, socket.gaierror):
+        return "Host name could not be resolved"
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return "Connection timed out"
+    if isinstance(e, ConnectionRefusedError):
+        return "Connection refused"
+    if isinstance(e, ssl.SSLError):
+        return "TLS handshake failed (the server may only support TLS older than 1.2, or is not a TLS service)"
+    if isinstance(e, OSError):
+        return "Network error while contacting the host"
+    return "Unexpected error"
+
+
 # --------------------------------------------------------------------------- TLS
 def _check_host(host: str) -> str:
     host = host.strip()
@@ -216,8 +232,12 @@ def _check_host(host: str) -> str:
 
 def tls_check(host: str, port: int = 443, timeout: float = 6.0) -> dict:
     host = _check_host(host)
-    ctx = ssl.create_default_context()
-    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    # Inspection handshake: certificate validation is deliberately off so expired / self-signed / untrusted
+    # certificates can still be read and reported. Protocol versions below TLS 1.2 are never negotiated.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
     with socket.create_connection((host, port), timeout) as s, ctx.wrap_socket(s, server_hostname=host) as t:
         der, proto, cipher = t.getpeercert(True), t.version(), (t.cipher() or ("",))[0]
     cert = x509.load_der_x509_certificate(der)
@@ -231,6 +251,7 @@ def tls_check(host: str, port: int = 443, timeout: float = 6.0) -> dict:
     trusted, trust_err = True, ""
     try:  # second handshake with real verification
         c2 = ssl.create_default_context()
+        c2.minimum_version = ssl.TLSVersion.TLSv1_2
         with socket.create_connection((host, port), timeout) as s, c2.wrap_socket(s, server_hostname=host):
             pass
     except ssl.SSLError as e:
@@ -240,8 +261,6 @@ def tls_check(host: str, port: int = 443, timeout: float = 6.0) -> dict:
         warnings.append("Certificate expired")
     elif days < 30:
         warnings.append(f"Expires in {days} days")
-    if proto in ("TLSv1", "TLSv1.1", "SSLv3"):
-        warnings.append(f"Weak protocol {proto}")
     if not trusted:
         warnings.append(f"Not trusted: {trust_err}")
     return {"host": host, "port": port, "subject": cert.subject.rfc4514_string(), "issuer": cert.issuer.rfc4514_string(),

@@ -63,6 +63,7 @@ SSH host keys are pinned on first connect; a changed key is refused until an adm
 
 * **Vulnerability matching** against package databases covers the Linux distros listed above. Windows and macOS rely on pending-update detection, EOL data and configuration checks, not per-application CVE matching. The bundled EOL table needs periodic updates.
 * **MDM** here is agentless baseline management over SSH/WinRM. It is not Apple/Windows MDM protocol enrolment (APNs push, DEP/ABM, configuration-profile delivery, remote wipe).
+* The TLS certificate checker only negotiates TLS 1.2 or newer. A server that offers nothing newer than TLS 1.1 shows up as a failed handshake ("may only support TLS older than 1.2") rather than a certificate report, which is itself a finding.
 * SNMP is v1/v2c only. Kerberos WinRM needs `krb5` on the ITCenteral host. Password resets need LDAPS.
 * Windows `winget` generally does not work from non-interactive remote sessions; prefer MSI/Chocolatey.
 * Unsigned installers trigger SmartScreen/Gatekeeper warnings and macOS auto-update needs a signed build (see below).

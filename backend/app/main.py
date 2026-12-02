@@ -5,7 +5,9 @@ import ipaddress
 import json
 import os
 import re
+import logging
 import secrets
+import socket
 import time
 from contextlib import asynccontextmanager
 from typing import Literal, Optional
@@ -20,6 +22,7 @@ from .config import APP_NAME, FRONTEND_DIR, HOST, PORT
 from .security import current_user, require
 from .version import __version__
 
+logger = logging.getLogger("itcenteral")
 SETUP_TOKEN = os.getenv("ITCENTERAL_SETUP_TOKEN") or secrets.token_urlsafe(18)
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-:]{0,253}[A-Za-z0-9])?$")
 
@@ -803,8 +806,13 @@ def asset_snmp(aid: int, body: SnmpIn, user: dict = Depends(require("technician"
         raise HTTPException(404, "Not found")
     try:
         res = network.snmp_get(a["address"], body.community)
-    except Exception as e:
-        raise HTTPException(502, f"SNMP failed: {e}")
+    except (socket.timeout, TimeoutError):
+        raise HTTPException(502, "No SNMP response (check the address, community string, and that SNMP is enabled)")
+    except ValueError:
+        raise HTTPException(502, "The device returned an SNMP error or an unreadable response")
+    except Exception:
+        logger.exception("SNMP query failed for %s", a["address"])
+        raise HTTPException(502, "SNMP query failed")
     db.update("net_assets", aid, snmp=json.dumps(res))
     return res
 
@@ -841,7 +849,8 @@ def tls(body: TlsIn, user: dict = Depends(require("technician"))):
     except ValueError:
         raise
     except Exception as e:
-        raise HTTPException(502, f"TLS check failed: {e}")
+        logger.warning("TLS check failed for %s:%s: %r", body.host, body.port, e)
+        raise HTTPException(502, "TLS check failed: " + network.safe_error(e))
 
 
 class MonitorIn(BaseModel):
