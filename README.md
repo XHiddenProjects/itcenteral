@@ -87,6 +87,10 @@ Layout: `backend/app` (FastAPI engines), `frontend` (dependency-free UI), `elect
 
 **App icon:** the artwork lives in `assets/icon.svg` (detailed) and `assets/icon-small.svg` (bolder, used for 16–32 px). The generated `electron/build/icon.{png,ico,icns}` and `frontend/icon.svg` are committed and picked up by electron-builder; after editing the SVGs run `python scripts/make_icons.py` (needs `rsvg-convert`, ImageMagick and Pillow).
 
+## Community
+
+[Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md) · issue and pull request templates live in `.github/`.
+
 ## License
 
 MIT — see [LICENSE](LICENSE). The copyright line is a placeholder; put your name or organisation in it before publishing.

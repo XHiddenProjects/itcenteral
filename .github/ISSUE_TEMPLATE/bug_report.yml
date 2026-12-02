@@ -1,0 +1,94 @@
+name: Bug report
+description: Something is broken or behaving unexpectedly
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Security problems must not be reported here.** See the security policy instead.
+        Please remove hostnames, IP addresses, usernames and secrets from anything you paste.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and this is not a duplicate
+          required: true
+        - label: This is not a security vulnerability (those go through SECURITY.md)
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: ITCenteral version
+      description: Shown in the sidebar and under Settings → Updates
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How are you running it?
+      options:
+        - Desktop app
+        - Standalone server bundle
+        - From source
+        - Docker
+        - systemd service
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Inventory / scanning
+        - Vulnerabilities
+        - Compliance / MDM
+        - Server management actions
+        - Application deployment
+        - Helpdesk
+        - Network
+        - Active Directory
+        - Scheduled jobs
+        - Updater
+        - Installer / desktop app
+        - UI
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: host_os
+    attributes:
+      label: OS of the ITCenteral host
+      placeholder: "Windows 11 23H2 / Ubuntu 24.04 / macOS 14"
+    validations:
+      required: true
+  - type: input
+    id: target_os
+    attributes:
+      label: OS and version of the affected managed machine (if relevant)
+      placeholder: "Windows Server 2022, Debian 12, macOS 14.5 ..."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: Task output, `server.log`, or browser console errors. Redact sensitive details.
+      render: shell
