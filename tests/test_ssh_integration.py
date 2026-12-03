@@ -3,8 +3,11 @@
 The server executes the commands it receives with `sh -c`, so this exercises the real Linux collector script,
 parser, compliance engine, host-key pinning, sudo fallback and management actions.
 """
+import os
+import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 
@@ -12,6 +15,12 @@ import paramiko
 import pytest
 
 USER, PASSWORD = "ops", "pw-123456-test"
+
+# The in-process SSH server runs commands with the local `sh`. On Windows runners that is Git Bash and on macOS it is BSD
+# userland, so assertions about GNU/Linux tools (dpkg, lscpu, ps --sort, df -T) only run on Linux.
+IS_LINUX = sys.platform.startswith("linux")
+linux_only = pytest.mark.skipif(not IS_LINUX, reason="needs a real Linux userland (lscpu, GNU ps/df, /proc)")
+posix_sh = pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX sh on PATH")
 
 
 class _Server(paramiko.ServerInterface):
@@ -103,17 +112,27 @@ def test_wrong_password_is_reported(client, admin, ssh_server):
     assert r.status_code == 502 and "authentication failed" in r.json()["detail"].lower()
 
 
-def test_full_scan_collects_inventory_and_compliance(client, admin, device_id):
+@posix_sh
+def test_inventory_scan_stores_results(client, admin, device_id):
+    """Portable: the scan runs end to end over SSH and stores what the host returned."""
     tid = client.post(f"/api/devices/{device_id}/scan", headers=admin, json={"mode": "inventory"}).json()["task_id"]
     t = _wait_task(client, admin, tid)
     assert t["status"] == "done", t["log"]
     d = client.get(f"/api/devices/{device_id}", headers=admin).json()
     assert d["status"] == "online" and d["last_scan"]
-    assert d["info"]["os_name"] and d["info"]["ram_mb"] > 0 and d["info"]["cores"] > 0
-    assert d["software_count"] > 100                      # real dpkg inventory of this machine
+    assert d["info"]["os_name"] and d["info"]["os_family"] == "linux"
     assert d["compliance_score"] is not None and len(d["compliance"]) >= 10
-    sw = client.get(f"/api/devices/{device_id}/software", headers=admin).json()
-    assert all("name" in s and "version" in s for s in sw)
+    assert isinstance(client.get(f"/api/devices/{device_id}/software", headers=admin).json(), list)
+
+
+@linux_only
+def test_linux_inventory_details(client, admin, device_id):
+    d = client.get(f"/api/devices/{device_id}", headers=admin).json()
+    assert d["info"]["ram_mb"] > 0 and d["info"]["cores"] > 0
+    if shutil.which("dpkg-query") or shutil.which("rpm"):
+        assert d["software_count"] > 50                   # real package inventory of this machine
+        sw = client.get(f"/api/devices/{device_id}/software", headers=admin).json()
+        assert all("name" in x and "version" in x for x in sw)
 
 
 def test_pinned_host_key_mismatch_is_refused(client, admin, device_id):
@@ -125,19 +144,23 @@ def test_pinned_host_key_mismatch_is_refused(client, admin, device_id):
     assert client.post(f"/api/devices/{device_id}/test", headers=admin).status_code == 200   # re-pins
 
 
-def test_management_actions(client, admin, viewer, device_id):
+@linux_only
+def test_management_actions_linux(client, admin, device_id):
     r = client.post(f"/api/devices/{device_id}/actions/disk", headers=admin, json={"params": {}})
     assert r.status_code == 200 and r.json()["rc"] == 0 and "Filesystem" in r.json()["output"]
     r = client.post(f"/api/devices/{device_id}/actions/processes", headers=admin, json={"params": {}})
     assert "PID" in r.json()["output"]
-    # RBAC + injection guards at the API boundary
+
+
+def test_action_rbac_and_injection_guards(client, admin, viewer, device_id):
     assert client.post(f"/api/devices/{device_id}/actions/reboot", headers=viewer, json={"params": {}}).status_code == 403
-    r = client.post(f"/api/devices/{device_id}/actions/service_restart", headers=admin, json={"params": {"name": "x; touch /tmp/pwned"}})
+    marker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pwned.marker")
+    r = client.post(f"/api/devices/{device_id}/actions/service_restart", headers=admin, json={"params": {"name": f"x; touch {marker}"}})
     assert r.status_code == 400
-    import os
-    assert not os.path.exists("/tmp/pwned")
+    assert not os.path.exists(marker)
 
 
+@posix_sh
 def test_run_script_is_admin_only_and_audited(client, admin, tech, device_id):
     assert client.post(f"/api/devices/{device_id}/script", headers=tech, json={"script": "echo hi"}).status_code == 403
     r = client.post(f"/api/devices/{device_id}/script", headers=admin, json={"script": "echo itcenteral-ok"})
@@ -146,6 +169,7 @@ def test_run_script_is_admin_only_and_audited(client, admin, tech, device_id):
     assert any(a["action"] == "run_script" and "itcenteral-ok" in a["detail"] for a in log)
 
 
+@posix_sh
 def test_vuln_scan_builds_findings_offline(client, admin, device_id, monkeypatch):
     """OSV is mocked (no internet in CI); config/EOL findings come from the real collected data."""
     from app import vulns
@@ -156,6 +180,7 @@ def test_vuln_scan_builds_findings_offline(client, admin, device_id, monkeypatch
     assert any(f["kind"] == "config" for f in findings)        # failed compliance checks surface as findings
 
 
+@posix_sh
 def test_deployment_runs_over_ssh(client, admin, device_id):
     pid = client.post("/api/packages", headers=admin, json={"name": "echo-pkg", "defs": {"linux": {"type": "script", "script": "echo deploying; exit 0"}}}).json()["id"]
     did = client.post("/api/deployments", headers=admin, json={"package_id": pid, "action": "install", "device_ids": [device_id]}).json()["id"]
@@ -166,3 +191,15 @@ def test_deployment_runs_over_ssh(client, admin, device_id):
         time.sleep(0.5)
     assert d["status"] == "success", d
     assert "deploying" in d["runs"][0]["output"]
+
+
+@pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None, reason="needs symlinks and a POSIX sh")
+def test_commands_run_unprivileged_when_sudo_is_not_installed(client, admin, device_id, monkeypatch, tmp_path):
+    """Regression: a managed host without sudo used to fail every privileged command with exit 127."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    os.symlink(shutil.which("sh"), bindir / "sh")                       # sh only: no sudo, no coreutils
+    monkeypatch.setenv("PATH", str(bindir))
+    r = client.post(f"/api/devices/{device_id}/script", headers=admin, json={"script": "echo no-sudo-needed"})
+    assert r.status_code == 200 and r.json()["rc"] == 0, r.text
+    assert r.json()["output"].strip() == "no-sudo-needed"

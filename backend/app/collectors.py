@@ -47,7 +47,9 @@ LINUX_SCRIPT = r"""
 echo '###os'; cat /etc/os-release 2>/dev/null
 echo '###kernel'; uname -r
 echo '###host'; hostname -f 2>/dev/null || hostname
-echo '###cpu'; lscpu 2>/dev/null | grep -E '^(Model name|CPU\(s\)):'
+echo '###cpu'
+if command -v lscpu >/dev/null 2>&1; then lscpu 2>/dev/null | grep -E '^(Model name|CPU\(s\)):'
+else echo "CPU(s): $(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)"; grep -m1 'model name' /proc/cpuinfo 2>/dev/null | sed 's/model name[[:space:]]*:/Model name:/'; fi
 echo '###mem'; grep -E '^MemTotal' /proc/meminfo
 echo '###uptime'; cut -d' ' -f1 /proc/uptime
 echo '###hw'; for f in sys_vendor product_name product_serial; do cat /sys/class/dmi/id/$f 2>/dev/null || echo; done

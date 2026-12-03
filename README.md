@@ -88,6 +88,9 @@ Progress is under the **Actions** tab. When it finishes, the Release appears und
 
 Repository settings to check once: **Settings → Actions → General → Workflow permissions** should allow Actions to run (the workflow requests the `contents: write` permission it needs), and **Settings → Code security** should have private vulnerability reporting on.
 
+### What a release contains
+`ITCenteral-<ver>-win-x64.exe` and `.msi` (Windows), `ITCenteral-<ver>-mac-arm64.dmg` and `.zip` (macOS, Apple Silicon), `ITCenteral-<ver>-linux-x64.AppImage` and `.deb` (Linux), `itcenteral-server-<os>.zip` standalone server bundles, `latest*.yml` (desktop auto-update), `itcenteral-update-<ver>.zip` (server self-update) and `SHA256SUMS.txt`. The workflow fails before publishing if any of them is missing.
+
 ### What the workflow does
 Tests → freezes the backend with PyInstaller → smoke-tests it → builds Windows (NSIS + MSI), macOS (DMG + ZIP, Apple Silicon) and Linux (AppImage + deb) → publishes the Release with `latest*.yml` (desktop auto-update), `itcenteral-update-<ver>.zip` + `SHA256SUMS.txt` (source/server self-update) and build-provenance attestations.
 

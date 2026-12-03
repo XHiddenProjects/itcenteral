@@ -281,3 +281,11 @@ def test_osv_matching_with_kev_enrichment(monkeypatch):
     assert stats["new"] == 1
     assert vulns.store_findings(did, [])["total"] == 0           # fixed upstream -> auto-resolved
     assert db.one("SELECT status FROM findings WHERE device_id=?", (did,))["status"] == "resolved"
+
+
+def test_linux_parser_cpu_fallback_without_lscpu():
+    out = LINUX_OUT.replace("CPU(s):                          4\nModel name:                      Intel(R) Xeon(R)",
+                            "CPU(s): 8\nModel name: AMD EPYC 7B13")
+    p = collectors.parse_linux(out)
+    assert p["info"]["cores"] == 8 and p["info"]["cpu"] == "AMD EPYC 7B13"
+    assert "command -v lscpu" in collectors.LINUX_SCRIPT and "nproc" in collectors.LINUX_SCRIPT

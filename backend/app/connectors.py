@@ -102,11 +102,14 @@ class SSHConnector:
     def run(self, cmd: str, timeout: int = 60, sudo: bool = False) -> Result:
         stdin_data = None
         if sudo and not self.is_root and self.device.get("use_sudo", 1):
+            inner = shlex.quote(cmd)
+            # Hosts without sudo installed (minimal containers, BSD-style systems) run the command unprivileged instead of failing with 127.
+            plain = f"sh -c {inner} </dev/null"
             if self.cred.get("sudo_password") or self.cred.get("password"):
-                cmd = f"sudo -S -p '' sh -c {shlex.quote(cmd)}"
+                cmd = f"if command -v sudo >/dev/null 2>&1; then sudo -S -p '' sh -c {inner}; else {plain}; fi"
                 stdin_data = (self.cred.get("sudo_password") or self.cred.get("password")) + "\n"
             else:
-                cmd = f"sudo -n sh -c {shlex.quote(cmd)}"
+                cmd = f"if command -v sudo >/dev/null 2>&1; then sudo -n sh -c {inner}; else {plain}; fi"
         try:
             i, o, e = self.client.exec_command(cmd, timeout=timeout)
             if stdin_data:

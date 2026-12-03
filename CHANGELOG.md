@@ -3,6 +3,25 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.3] - 2026-12-02
+
+### Fixed
+
+- **Release assets:** the release now includes every installer. The upload step kept the `electron/dist/` folder path inside the artifact, so the publish step (`artifacts/*`) skipped the installers. All files are now collected into one flat folder first, and the release fails before publishing if any expected file is missing. A release contains:
+  - Windows: `ITCenteral-<version>-win-x64.exe` (installer) and `.msi`
+  - macOS (Apple Silicon): `.dmg` and `.zip`
+  - Linux: `.AppImage` and `.deb`
+  - standalone server bundles for Windows, macOS and Linux
+  - auto-update metadata (`latest.yml`, `latest-mac.yml`, `latest-linux.yml`), the source-install update zip and `SHA256SUMS.txt`
+- **Managed hosts without sudo:** privileged commands over SSH failed with exit code 127 when `sudo` was not installed on the target (minimal containers, some BSD-style systems). They now run without elevation instead.
+- **CPU details on minimal Linux hosts:** the inventory reported 0 CPU cores when `lscpu` was missing. It now falls back to `nproc` and `/proc/cpuinfo`.
+- **Windows and macOS CI:** the SSH integration tests assumed a GNU/Linux userland, so four of them failed on the Windows runner. Transport-level tests now run everywhere and tests that need Linux tools run on Linux only. A regression test covers the missing-sudo case.
+- The release checksum file is now generated deterministically.
+
+### Added
+
+- `homepage` and `repository` metadata in the desktop package.
+
 ## [0.0.2] - 2026-12-02
 
 ### Security
@@ -62,5 +81,6 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.3]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.3
 [0.0.2]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.2
 [0.0.1]: https://github.com/XHiddenProjects/itcenteral/releases/tag/0.0.1

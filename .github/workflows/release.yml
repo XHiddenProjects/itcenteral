@@ -106,20 +106,27 @@ jobs:
         env:
           LABEL: ${{ matrix.label }}
 
+      - name: Collect release files into one flat folder
+        shell: bash
+        env:
+          LABEL: ${{ matrix.label }}
+        run: |
+          shopt -s nullglob
+          mkdir release-assets
+          # installers + updater metadata produced by electron-builder
+          for f in electron/dist/*.exe electron/dist/*.msi electron/dist/*.dmg electron/dist/*.zip \
+                   electron/dist/*.AppImage electron/dist/*.deb electron/dist/*.blockmap electron/dist/latest*.yml; do
+            cp "$f" release-assets/
+          done
+          cp itcenteral-server-*.zip release-assets/
+          echo "Collected for $LABEL:"; ls -la release-assets
+          [ -n "$(ls -A release-assets)" ] || { echo "::error::no release files were produced"; exit 1; }
+
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.label }}
           if-no-files-found: error
-          path: |
-            electron/dist/*.exe
-            electron/dist/*.msi
-            electron/dist/*.dmg
-            electron/dist/*.zip
-            electron/dist/*.AppImage
-            electron/dist/*.deb
-            electron/dist/*.blockmap
-            electron/dist/latest*.yml
-            itcenteral-server-*.zip
+          path: release-assets/*
 
   release:
     needs: desktop
@@ -137,7 +144,20 @@ jobs:
           mkdir -p stage && cp -r backend frontend stage/
           rm -rf stage/backend/tests stage/backend/__pycache__ stage/backend/app/__pycache__
           (cd stage && zip -qr "../artifacts/itcenteral-update-${VER}.zip" backend frontend)
-          cd artifacts && sha256sum * | grep -v '\.yml$' > SHA256SUMS.txt && cat SHA256SUMS.txt
+          cd artifacts && sha256sum * | grep -v '\.yml$' > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Verify every expected installer is present
+        run: |
+          cd artifacts
+          ls -la
+          missing=0
+          for pat in "ITCenteral-*-win-*.exe" "ITCenteral-*-win-*.msi" "ITCenteral-*-mac-*.dmg" "ITCenteral-*-mac-*.zip" \
+                     "ITCenteral-*-linux-*.AppImage" "ITCenteral-*-linux-*.deb" "itcenteral-server-windows-x64.zip" \
+                     "itcenteral-server-macos-arm64.zip" "itcenteral-server-linux-x64.zip" "itcenteral-update-*.zip" \
+                     "latest.yml" "latest-mac.yml" "latest-linux.yml" "SHA256SUMS.txt"; do
+            compgen -G "$pat" > /dev/null || { echo "::error::missing release file matching $pat"; missing=1; }
+          done
+          exit $missing
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
