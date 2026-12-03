@@ -3,6 +3,16 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.4] - 2026-12-03
+
+### Fixed
+
+- **Release build failure:** `electron-builder` stopped with `<folder> not a file` (seen on macOS) and blocked the whole release. GitHub passes a missing secret as an empty string, and an empty `CSC_LINK` is read as a file path. The packaging step now removes empty signing variables and turns off certificate auto-discovery when no certificate is configured, so installers build unsigned until signing secrets are added. Windows and Linux packaging had the same risk.
+
+### Security
+
+- `SECURITY.md` now explains how to verify downloads (`SHA256SUMS.txt` and build-provenance attestations) and that installers are unsigned unless signing secrets are set. Vulnerability reports still go through GitHub private vulnerability reporting only.
+
 ## [0.0.3] - 2026-12-02
 
 ### Fixed
@@ -81,6 +91,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.4]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.4
 [0.0.3]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.3
 [0.0.2]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.2
 [0.0.1]: https://github.com/XHiddenProjects/itcenteral/releases/tag/0.0.1

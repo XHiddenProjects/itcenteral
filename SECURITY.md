@@ -8,8 +8,19 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release | Yes |
+| Latest release (currently 0.0.x, 0.0.4) | Yes |
 | Older releases | No |
+
+## Verifying downloads
+
+Every release publishes `SHA256SUMS.txt` and GitHub build-provenance attestations for the installers.
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing          # Linux (macOS: shasum -a 256 -c ...)
+gh attestation verify <downloaded-file> --repo XHiddenProjects/itcenteral
+```
+
+Installers are **unsigned** unless the maintainers configure code-signing secrets, so Windows SmartScreen and macOS Gatekeeper may warn. Verify the checksum or attestation before running an unsigned installer. Download only from this repository's Releases page.
 
 ## Reporting a vulnerability
 

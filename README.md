@@ -97,6 +97,8 @@ Tests → freezes the backend with PyInstaller → smoke-tests it → builds Win
 ### How running installs update
 The desktop app updates itself through electron-updater. Server installs use **Settings → Updates**. Git checkouts are told to `git pull`. The update source defaults to `XHiddenProjects/itcenteral` (override with `ITCENTERAL_REPO` or in Settings).
 
+Without signing secrets the installers are built unsigned (the workflow unsets empty secrets so this works). On macOS an unsigned download may need right-click → Open, or `xattr -dr com.apple.quarantine /Applications/ITCenteral.app`.
+
 Optional signing secrets: `CSC_LINK`, `CSC_KEY_PASSWORD` (Windows/macOS certificates), `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` (notarisation).
 
 ## Develop

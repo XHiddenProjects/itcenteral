@@ -1,7 +1,7 @@
 {
   "name": "itcenteral",
   "productName": "ITCenteral",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "Agentless IT operations console: helpdesk, inventory, vulnerability management, deployment, MDM, network and Active Directory.",
   "main": "main.js",
   "author": "ITCenteral",
