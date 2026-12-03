@@ -181,8 +181,10 @@ def parse_linux(stdout: str) -> dict:
                        "source_version": (p[3] if len(p) > 3 and p[3] else p[1])})
     ssh = {k: v for k, v in (l.split(" ", 1) for l in s.get("ssh", "").splitlines() if " " in l)}
     fw = s.get("fw", "")
-    fw_active = ("Status: active" in fw) or ("running" in fw) or (_int(re.search(r"nft:(\d+)", fw).group(1) if "nft:" in fw else 0) > 5) \
-        or (_int(re.search(r"ipt:(\d+)", fw).group(1) if "ipt:" in fw else 0) > 3)
+    def _count(tag: str) -> int:
+        m = re.search(tag + r":\s*(\d+)", fw)   # BSD/macOS wc -l pads with spaces
+        return _int(m.group(1)) if m else 0
+    fw_active = ("Status: active" in fw) or ("running" in fw) or _count("nft") > 5 or _count("ipt") > 3
     mac = s.get("mac", "")
     autoupd = [l.strip() for l in s.get("autoupd", "").splitlines()]
     info = {

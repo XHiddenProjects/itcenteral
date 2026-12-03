@@ -289,3 +289,12 @@ def test_linux_parser_cpu_fallback_without_lscpu():
     p = collectors.parse_linux(out)
     assert p["info"]["cores"] == 8 and p["info"]["cpu"] == "AMD EPYC 7B13"
     assert "command -v lscpu" in collectors.LINUX_SCRIPT and "nproc" in collectors.LINUX_SCRIPT
+
+
+def test_linux_firewall_counts_tolerate_padded_wc_output():
+    """BSD/macOS `wc -l` pads numbers with spaces ('nft:       0'); parsing must not crash."""
+    from app import collectors
+    out = "###host\nh\n###fw\nnft:       0\nipt:       0\n"
+    assert collectors.parse_linux(out)["security"]["firewall_active"] is False
+    out = "###host\nh\n###fw\nnft:      12\nipt:       0\n"
+    assert collectors.parse_linux(out)["security"]["firewall_active"] is True

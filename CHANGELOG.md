@@ -3,6 +3,12 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.5] - 2026-12-03
+
+### Fixed
+
+- **macOS inventory scan crash:** the Linux/macOS firewall check failed with `AttributeError` on macOS because `wc -l` pads its output with spaces (`nft:       0`). The parser now accepts padded counts, so inventory and vulnerability scans complete on macOS runners. This also fixes the two failing macOS CI tests. A regression test covers it.
+
 ## [0.0.4] - 2026-12-03
 
 ### Fixed
@@ -91,6 +97,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.5]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.5
 [0.0.4]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.4
 [0.0.3]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.3
 [0.0.2]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.2

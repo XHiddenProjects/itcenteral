@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 0.0.x, 0.0.4) | Yes |
+| Latest release (currently 0.0.x, 0.0.5) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
