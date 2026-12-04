@@ -23,6 +23,8 @@ args = [
     "--distpath", str(out / "backend"), "--workpath", str(out / "work"), "--specpath", str(out),
     "--paths", str(root / "backend"),
     "--add-data", f"{root / 'frontend'}{os.pathsep}frontend",
+    "--add-data", f"{root / 'plugins'}{os.pathsep}plugins",
+    "--collect-submodules", "dns",
     "--collect-submodules", "winrm", "--collect-submodules", "ldap3", "--collect-submodules", "paramiko",
     # pkg_resources' runtime hook needs vendored deps that are not bundled; nothing in ITCenteral uses it.
     "--exclude-module", "pkg_resources", "--exclude-module", "setuptools",

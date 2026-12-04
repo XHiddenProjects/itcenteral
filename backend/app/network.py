@@ -12,6 +12,7 @@ import time
 import requests
 from cryptography import x509
 
+from . import names
 from .config import ALLOW_PUBLIC_SCAN
 from .errors import PublicError, UserError
 
@@ -55,9 +56,18 @@ def neighbors() -> dict[str, str]:
     out = {}
     try:
         if platform.system() == "Linux":
-            txt = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True, timeout=5).stdout
+            try:
+                txt = subprocess.run(["ip", "neigh", "show"], capture_output=True, text=True, timeout=5).stdout
+            except OSError:
+                txt = ""
             for m in re.finditer(r"^(\d+\.\d+\.\d+\.\d+) .*?lladdr ([0-9a-f:]{17})", txt, re.M | re.I):
                 out[m[1]] = m[2].lower()
+            try:  # fallback when iproute2 is missing
+                for m in re.finditer(r"^(\d+\.\d+\.\d+\.\d+)\s+\S+\s+\S+\s+([0-9a-f:]{17})", open("/proc/net/arp").read(), re.M | re.I):
+                    if m[2] != "00:00:00:00:00:00":
+                        out.setdefault(m[1], m[2].lower())
+            except OSError:
+                pass
         else:
             txt = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5).stdout
             for m in re.finditer(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-f:\-]{11,17})", txt, re.I):
@@ -89,7 +99,7 @@ def discover(cidr: str, timeout: float = 0.4, workers: int = 128, progress=None)
         if not ports:
             return None
         try:
-            name = socket.gethostbyaddr(ip)[0]
+            name = names.short_name(socket.gethostbyaddr(ip)[0])  # just the computer name, never the domain
         except OSError:
             name = ""
         return {"address": ip, "hostname": name, "ports": ports, "os_guess": guess_os(ports)}
@@ -101,6 +111,7 @@ def discover(cidr: str, timeout: float = 0.4, workers: int = 128, progress=None)
             if progress and n % 256 == 0:
                 progress(f"Scanned {n}/{len(hosts)} addresses, {len(results)} live")
     macs = neighbors()
+    macs.update(names.local_ip_macs())  # a host is never in its own ARP table
     for r in results:
         r["mac"] = macs.get(r["address"], "")
     return results

@@ -179,7 +179,7 @@ def test_ad_and_update_errors_are_sanitized(monkeypatch):
     monkeypatch.setattr(updater.requests, "get", lambda *a, **k: (_ for _ in ()).throw(requests.ConnectionError("proxy 10.9.8.7 secret")))
     with pytest.raises(updater.UpdateError) as ei:
         updater.check()
-    assert "10.9.8.7" not in str(ei.value) and "Could not reach GitHub" in str(ei.value)
+    assert "10.9.8.7" not in str(ei.value) and "Could not reach the update server" in str(ei.value)
 
 
 # ---- PublicError / public_message ------------------------------------------------------------------------------
@@ -208,7 +208,7 @@ def test_task_log_hides_unexpected_errors():
             break
         time.sleep(0.1)
     assert t["status"] == "failed" and "hunter2" not in t["log"] and "secret.cfg" not in t["log"]
-    assert "details are in the server log" in t["log"]
+    assert "E-INTERNAL" in t["log"] and "ref " in t["log"]
 
 
 def test_monitor_detail_hides_internal_errors(monkeypatch):

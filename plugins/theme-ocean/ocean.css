@@ -1,0 +1,10 @@
+/* A theme is one rule that sets the design tokens; see docs/PLUGINS.md for the full list. */
+[data-theme=ocean]{
+  color-scheme:dark;
+  --bg:#06202b;--panel:#0b2f3d;--panel2:#103c4d;--border:#1f5468;--border-strong:#5b95a8;--text:#e8f6fb;--muted:#a9ccd8;--brand:#4cc9e8;--brand-d:#7fdaf0;--on-brand:#03212b;
+  --side:#041821;--side2:#0b2f3d;--side-text:#c6e2ec;--side-muted:#8fb6c4;--side-active:#fff;
+  --crit:#ffa69e;--crit-bg:#4f1f22;--high:#ffc08a;--high-bg:#4a2c12;--med:#f7d77a;--med-bg:#443a10;--low:#9fd4ff;--low-bg:#123f66;
+  --ok:#82f0b4;--ok-bg:#0f4430;--gray-bg:#154a5c;--kev-bg:#a4301f;--kev-text:#fff;
+  --code-bg:#031218;--code-text:#dbf1f8;--focus:#8fe3f7;--shadow:none;--shadow-lg:0 24px 60px rgba(0,0,0,.6);
+  --c1:#4cc9e8;--c2:#5eead4;--c3:#f0b250;--c4:#b794f6;--c5:#f58bb0;--c6:#9fc3d0;
+}

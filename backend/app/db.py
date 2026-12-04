@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS kb(
 CREATE TABLE IF NOT EXISTS packages(
   id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, description TEXT, version TEXT,
   defs TEXT NOT NULL, created REAL);
+CREATE TABLE IF NOT EXISTS package_files(
+  sha256 TEXT PRIMARY KEY, name TEXT, size INTEGER, created REAL, created_by TEXT);
 CREATE TABLE IF NOT EXISTS deployments(
   id INTEGER PRIMARY KEY, package_id INTEGER, package_name TEXT, action TEXT, created_by TEXT,
   created REAL, finished REAL, status TEXT DEFAULT 'running');
@@ -77,7 +79,40 @@ CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, ts REAL, actor TEXT, action TEXT, target TEXT, detail TEXT, ip TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS vuln_cache(id TEXT PRIMARY KEY, data TEXT, fetched REAL);
+CREATE TABLE IF NOT EXISTS api_keys(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT, prefix TEXT, key_hash TEXT UNIQUE NOT NULL,
+  created REAL, last_used REAL,
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS metrics(
+  id INTEGER PRIMARY KEY, ts REAL, devices INTEGER, online INTEGER, critical INTEGER, high INTEGER,
+  medium INTEGER, low INTEGER, compliance INTEGER);
+CREATE TABLE IF NOT EXISTS doc_spaces(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '', icon TEXT DEFAULT 'book',
+  pw_hash TEXT, editor TEXT DEFAULT 'markdown', created REAL, updated REAL);
+CREATE TABLE IF NOT EXISTS doc_pages(
+  id INTEGER PRIMARY KEY, space_id INTEGER NOT NULL, parent_id INTEGER, title TEXT NOT NULL,
+  body TEXT DEFAULT '', blocks TEXT, editor TEXT DEFAULT 'markdown', tags TEXT DEFAULT '', position INTEGER DEFAULT 0,
+  pw_hash TEXT, author TEXT, created REAL, updated REAL, version INTEGER DEFAULT 1,
+  FOREIGN KEY(space_id) REFERENCES doc_spaces(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS doc_pages_space ON doc_pages(space_id);
+CREATE TABLE IF NOT EXISTS doc_versions(
+  id INTEGER PRIMARY KEY, page_id INTEGER NOT NULL, title TEXT, body TEXT, blocks TEXT, editor TEXT, author TEXT,
+  created REAL, FOREIGN KEY(page_id) REFERENCES doc_pages(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS webhooks(
+  id INTEGER PRIMARY KEY, name TEXT, url TEXT NOT NULL, secret BLOB, events TEXT DEFAULT '*', enabled INTEGER DEFAULT 1,
+  last_status TEXT, last_fired REAL, created REAL);
+CREATE TABLE IF NOT EXISTS hook_log(
+  id INTEGER PRIMARY KEY, ts REAL, source TEXT, event TEXT, ok INTEGER, detail TEXT);
 """
+
+# (table, column, definition) - additive migrations for databases created by older versions
+MIGRATIONS = [
+    ("users", "mfa_secret", "TEXT"), ("users", "mfa_enabled", "INTEGER DEFAULT 0"), ("users", "mfa_backup", "TEXT"),
+    ("users", "mfa_last_step", "INTEGER DEFAULT 0"),
+    ("devices", "last_error", "TEXT"), ("devices", "last_error_at", "REAL"), ("devices", "mobile_token", "TEXT"),
+    ("devices", "managed_by", "TEXT DEFAULT 'manual'"),
+    ("tasks", "device_id", "INTEGER"),
+]
 
 
 def conn() -> sqlite3.Connection:
@@ -92,8 +127,22 @@ def conn() -> sqlite3.Connection:
     return c
 
 
+def _migrate(c: sqlite3.Connection) -> None:
+    for table, col, ddl in MIGRATIONS:
+        have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+        if col not in have:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+
 def init() -> None:
-    conn().executescript(SCHEMA)
+    c = conn()
+    c.executescript(SCHEMA)
+    _migrate(c)
+
+
+def sync_assets() -> None:
+    """Keep discovered hosts in step with the device list: managed iff a device has the same address."""
+    run("""UPDATE net_assets SET device_id=(SELECT d.id FROM devices d WHERE d.address=net_assets.address LIMIT 1)""")
 
 
 def q(sql: str, args: Iterable = ()) -> list[dict]:

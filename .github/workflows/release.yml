@@ -150,9 +150,9 @@ jobs:
         run: |
           VER="${VERSION#v}"
           python3 scripts/set_version.py "$VER"
-          mkdir -p stage && cp -r backend frontend stage/
+          mkdir -p stage && cp -r backend frontend plugins stage/
           rm -rf stage/backend/tests stage/backend/__pycache__ stage/backend/app/__pycache__
-          (cd stage && zip -qr "../artifacts/itcenteral-update-${VER}.zip" backend frontend)
+          (cd stage && zip -qr "../artifacts/itcenteral-update-${VER}.zip" backend frontend plugins)
           cd artifacts && sha256sum * | grep -v '\.yml$' > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - name: Verify every expected installer is present

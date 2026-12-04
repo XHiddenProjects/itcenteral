@@ -1,0 +1,228 @@
+/* Settings: account (appearance, password, MFA, API keys), credentials, users, server, live discovery, mobile,
+   webhooks, plugins, updates, logs, audit. */
+(() => {
+'use strict';
+const { esc, api, icon, badge, fmt, table, card, btn, field, tabs, $, $$ } = OD;
+let ST = 'account', LOGT = null;
+const ACCENTS = ['#2456d6', '#0e9384', '#7c3aed', '#c4750a', '#d92d6a', '#475569'];
+
+const tabList = () => [['account', 'My account'], ...(OD.can('technician') ? [['credentials', 'Credentials']] : []),
+  ...(OD.can('admin') ? [['users', 'Users'], ['server', 'Server'], ['discovery', 'Live discovery'], ['mobile', 'Mobile'], ['webhooks', 'Webhooks'], ['plugins', 'Plugins'], ['updates', 'Updates'], ['logs', 'Logs'], ['audit', 'Audit log']] : [])];
+OD.routes.settings = { title: 'Settings', crumb: 'Administration', async render(el, [tab]) {
+  clearInterval(LOGT);
+  if (tab) ST = tab; const items = tabList(); if (!items.find(([k]) => k === ST)) ST = 'account';
+  if (OD.me.mfa_enroll_required) ST = 'account';
+  el.innerHTML = tabs(items, ST, 'st-tab') + '<div id="st-pane"></div>';
+  history.replaceState({}, '', '/settings/' + ST);
+  await PANES[ST]($('#st-pane'));
+} };
+OD.acts['st-tab'] = el => { ST = el.dataset.id; OD.render(); };
+const pane = () => $('#st-pane');
+const reload = () => PANES[ST](pane());
+
+/* ============================================================ account */
+const PANES = {};
+PANES.account = async p => {
+  const [mfa, keys] = await Promise.all([api('/auth/mfa'), api('/auth/keys')]);
+  const th = OD.themeList(), cur = OD.prefs.theme || 'system', pv = id => `<div class="pv" data-theme="${id}" style="background:var(--bg)"><div style="background:var(--side)"></div><div style="padding:6px"><div style="height:8px;width:60%;background:var(--brand);border-radius:4px"></div><div style="height:6px;width:80%;background:var(--border-strong);border-radius:4px;margin-top:6px"></div></div></div>`;
+  p.innerHTML = (OD.me.mfa_enroll_required ? `<div class="banner warn">${icon('lock')}<div><b>Your administrator requires multi-factor authentication.</b> Set it up below to continue using ITCenteral.</div></div>` : '') + `<div class="grid g2">
+    ${card('Appearance', `<h3>Theme</h3><div class="theme-grid">${[['system', 'Match system'], ...th.map(t => [t.id, t.name])].map(([id, n]) => `<button class="theme-card ${cur === id ? 'on' : ''}" data-act="pref-theme" data-id="${esc(id)}" aria-pressed="${cur === id}">${id === 'system' ? '<div class="pv" style="background:linear-gradient(90deg,#f4f6fa 50%,#0c1220 50%)"></div>' : pv(esc(id))}<b>${esc(n)}</b></button>`).join('')}</div>
+      <h3 class="mt">Accent colour</h3><div class="swatches">${ACCENTS.map(c => `<button style="background:${c}" class="${(OD.prefs.accent || ACCENTS[0]) === c ? 'on' : ''}" data-act="pref-accent" data-id="${c}" aria-label="Accent ${c}"></button>`).join('')}<input type="color" value="${esc(OD.prefs.accent || ACCENTS[0])}" data-change="pref-accent-pick" aria-label="Custom accent colour"><button class="btn sm" data-act="pref-accent" data-id="">Reset</button></div>
+      <div class="row2 mt">${field('Density', 'density', { value: OD.prefs.density || 'comfortable', opts: [['comfortable', 'Comfortable'], ['compact', 'Compact']], attrs: 'data-change="pref-select"' })}${field('Text size', 'font', { value: OD.prefs.font || 'normal', opts: [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], attrs: 'data-change="pref-select"' })}</div>`)}
+    <div class="grid" style="align-content:start">
+    ${card('Change password', field('Current password', 'current', { type: 'password', req: true }) + field('New password', 'new', { type: 'password', req: true, v: 'min:12', hint: 'At least 12 characters' }) + field('Repeat new password', 'again', { type: 'password', req: true, v: 'same:new' }) + btn('Update password', 'acct-pw', { cls: 'primary' }))}
+    ${card('Two-step verification (MFA)', mfa.enabled ? `<p>${badge('enabled', 'ok')} Sign-in needs a code from your authenticator app. ${mfa.backup_codes_left} backup code${mfa.backup_codes_left === 1 ? '' : 's'} left.</p><div class="gap wrap">${btn('New backup codes', 'mfa-codes', { icon: 'refresh' })}${btn('Turn off', 'mfa-off', { cls: 'danger' })}</div>`
+      : `<p>${badge('off', 'unknown')} Add a second step with any authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy…).</p>${btn('Set up MFA', 'mfa-setup', { icon: 'lock', cls: 'primary' })}`)}</div></div>
+    <div class="mt">${card('API keys (secret keys)', `<p class="muted">Personal keys let scripts call the API as you with <code>Authorization: Bearer itc_…</code>. They carry your role, are stored only as a hash, and can be revoked at any time. Keys cannot manage MFA or create other keys.</p>${table([{ h: 'Name', f: r => `<b>${esc(r.name)}</b>` }, { h: 'Key', f: r => `<code>${esc(r.prefix)}…</code>` }, { h: 'Created', f: r => fmt.ago(r.created) }, { h: 'Last used', f: r => fmt.ago(r.last_used) }, { h: '', cls: 'right', f: r => btn('Revoke', 'key-del', { id: r.id, cls: 'sm danger' }) }], keys, { empty: 'No keys yet.' })}`, { actions: btn('New key', 'key-new', { icon: 'plus', cls: 'primary' }) })}</div>`;
+};
+Object.assign(OD.acts, {
+  'pref-theme': el => { OD.savePrefs({ theme: el.dataset.id }); setTimeout(reload, 0); },
+  'pref-accent': el => { OD.savePrefs({ accent: el.dataset.id || null }); setTimeout(reload, 0); },
+  'pref-accent-pick': el => OD.savePrefs({ accent: el.value }),
+  'pref-select': el => OD.savePrefs({ [el.name]: el.value }),
+  'acct-pw': async () => { if (!OD.validate(pane())) return; const f = OD.formData(pane()); await api('/auth/password', { method: 'POST', body: { current: f.current, new: f.new } }); OD.toast('Password updated', 'ok'); $$('[name=current],[name=new],[name=again]', pane()).forEach(i => i.value = ''); },
+  'key-new': () => OD.modal({ title: 'New API key', ok: 'Create key', body: field('Name', 'name', { req: true, v: 'max:60', ph: 'e.g. backup script' }), onOk: async m => { const r = await api('/auth/keys', { method: 'POST', body: { name: OD.formData(m).name } });
+    setTimeout(() => OD.modal({ title: 'Copy your key now', footer: false, body: `<div class="banner warn">${icon('alert')}<div>${esc(r.note)}</div></div><div class="secret-box">${esc(r.key)}</div><div class="mt gap"><button class="btn primary" data-act="copy-text" data-text="${esc(r.key)}">${icon('copy')} Copy</button><button class="btn" data-close>I have saved it</button></div>` }), 50); reload(); } }),
+  'key-del': el => OD.confirm('Revoke this key? Anything using it stops working immediately.', async () => { await api('/auth/keys/' + el.dataset.id, { method: 'DELETE' }); reload(); }, { ok: 'Revoke' }),
+  'mfa-setup': () => OD.modal({ title: 'Set up MFA', ok: 'Continue', body: `<p>Confirm your password to begin.</p>${field('Password', 'password', { type: 'password', req: true })}`, onOk: async m => {
+    const r = await api('/auth/mfa/setup', { method: 'POST', body: { password: OD.formData(m).password } });
+    setTimeout(() => OD.modal({ title: 'Scan and verify', ok: 'Turn on MFA', body: `<div style="text-align:center"><div class="qr"><img src="${esc(r.qr)}" alt="QR code for your authenticator app"></div></div><p class="hint" style="text-align:center">Can’t scan? Enter this key manually (time-based, 6 digits):</p><div class="secret-box">${esc(r.secret)}</div><div class="mt">${field('6-digit code from the app', 'code', { req: true, v: 'regex:^\\d{6}$', msg: 'Enter the 6 digits shown in the app', attrs: 'inputmode="numeric" autocomplete="one-time-code" maxlength="6"' })}</div>`,
+      onOk: async m2 => { const e = await api('/auth/mfa/enable', { method: 'POST', body: { code: OD.formData(m2).code } }); OD.setToken(e.token); OD.me.mfa_enroll_required = false; OD.me.mfa_enabled = true;
+        setTimeout(() => OD.modal({ title: 'Save your backup codes', footer: false, body: `<div class="banner warn">${icon('alert')}<div>Each code works once if you lose your phone. They are shown only now.</div></div><div class="codes">${e.backup_codes.map(c => `<span>${esc(c)}</span>`).join('')}</div><div class="mt gap"><button class="btn primary" data-act="copy-text" data-text="${esc(e.backup_codes.join('\n'))}">${icon('copy')} Copy</button><button class="btn" data-act="codes-dl" data-text="${esc(e.backup_codes.join('\n'))}">${icon('download')} Download</button><button class="btn" data-close>Done</button></div>` }), 50); OD.render(); } }), 50); } }),
+  'codes-dl': el => OD.saveBlob(new Blob(['ITCenteral backup codes\n' + el.dataset.text + '\n'], { type: 'text/plain' }), 'itcenteral-backup-codes.txt'),
+  'mfa-off': () => OD.modal({ title: 'Turn off MFA', ok: 'Turn off', danger: true, body: field('Password', 'password', { type: 'password', req: true }) + field('Current code or backup code', 'code', { req: true, v: 'otp' }), onOk: async m => { await api('/auth/mfa/disable', { method: 'POST', body: OD.formData(m) }); OD.toast('MFA turned off', 'ok'); OD.me.mfa_enabled = false; reload(); } }),
+  'mfa-codes': () => OD.modal({ title: 'New backup codes', ok: 'Generate', body: '<p class="hint">Old codes stop working.</p>' + field('Password', 'password', { type: 'password', req: true }) + field('Current code', 'code', { req: true, v: 'otp' }), onOk: async m => { const r = await api('/auth/mfa/backup-codes', { method: 'POST', body: OD.formData(m) });
+    setTimeout(() => OD.modal({ title: 'New backup codes', footer: false, body: `<div class="codes">${r.backup_codes.map(c => `<span>${esc(c)}</span>`).join('')}</div><div class="mt gap"><button class="btn primary" data-act="copy-text" data-text="${esc(r.backup_codes.join('\n'))}">${icon('copy')} Copy</button><button class="btn" data-close>Done</button></div>` }), 50); reload(); } }),
+});
+
+/* ============================================================ credentials */
+PANES.credentials = async p => {
+  const rows = await api('/credentials');
+  p.innerHTML = `<div class="toolbar"><span class="muted">Secrets are encrypted at rest (Fernet) and never sent back to the browser.</span><span class="grow"></span>${OD.can('admin') ? btn('Add credential', 'cr-new', { icon: 'plus', cls: 'primary' }) : ''}</div><div class="card">${table([{ h: 'Name', f: r => `<b>${esc(r.name)}</b>` }, { h: 'Type', f: r => badge(r.kind, 'unknown') }, { h: 'Username', f: r => `<span class="mono">${esc(r.username)}</span>` }, { h: 'Devices', f: r => r.devices }, { h: '', cls: 'right', f: r => OD.can('admin') ? btn('', 'cr-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '' }], rows, { empty: 'No credentials yet. Add one before adding devices.' })}</div>`;
+};
+const credForm = kind => ({ ssh_password: field('Password', 'password', { type: 'password', req: true }) + field('sudo password (if different)', 'sudo_password', { type: 'password' }),
+  ssh_key: field('Private key (PEM/OpenSSH)', 'private_key', { type: 'textarea', rows: 6, req: true }) + field('Key passphrase', 'passphrase', { type: 'password' }) + field('sudo password (if required)', 'sudo_password', { type: 'password' }),
+  winrm: field('Password', 'password', { type: 'password', req: true }) + field('Authentication', 'transport', { opts: [['ntlm', 'NTLM'], ['kerberos', 'Kerberos (needs krb5)'], ['credssp', 'CredSSP'], ['basic', 'Basic (HTTPS only)']] }) }[kind]);
+Object.assign(OD.acts, {
+  'cr-new': () => { const m = OD.modal({ title: 'Add credential', ok: 'Save', body: `${field('Name', 'name', { req: true, v: 'max:80' })}${field('Type', 'kind', { opts: [['ssh_password', 'SSH — password (Linux/macOS)'], ['ssh_key', 'SSH — private key (Linux/macOS)'], ['winrm', 'WinRM (Windows)']] })}${field('Username', 'username', { req: true, v: 'max:120' })}<div id="cf">${credForm('ssh_password')}</div>`,
+    onOk: async el => { const f = OD.formData(el); Object.keys(f).forEach(k => f[k] === '' && delete f[k]); await api('/credentials', { method: 'POST', body: f }); reload(); } });
+    $('[name=kind]', m.el).addEventListener('change', e => { $('#cf', m.el).innerHTML = credForm(e.target.value); }); },
+  'cr-del': el => OD.confirm('Delete this credential?', async () => { await api('/credentials/' + el.dataset.id, { method: 'DELETE' }); reload(); }, { ok: 'Delete' }),
+});
+
+/* ============================================================ users */
+let USERS = [];
+PANES.users = async p => {
+  USERS = await api('/users');
+  p.innerHTML = `<div class="toolbar"><span class="grow"></span>${btn('Add user', 'us-new', { icon: 'plus', cls: 'primary' })}</div><div class="card">${table([{ h: 'User', f: r => `<b>${esc(r.username)}</b><div class="muted">${esc(r.email || '')}</div>` }, { h: 'Role', f: r => badge(r.role, r.role === 'admin' ? 'high' : 'unknown') }, { h: 'MFA', f: r => r.mfa_enabled ? badge('on', 'ok') : badge('off', 'unknown') }, { h: 'State', f: r => r.disabled ? badge('disabled', 'fail') : badge('active', 'ok') }, { h: 'Last login', f: r => fmt.ago(r.last_login) },
+    { h: '', cls: 'right nowrap', f: r => btn('Edit', 'us-edit', { id: r.id, cls: 'sm' }) + (r.mfa_enabled ? ' ' + btn('Reset MFA', 'us-mfa', { id: r.id, cls: 'sm' }) : '') + (r.username !== OD.me.username ? ' ' + btn('', 'us-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '') }], USERS)}</div>`;
+};
+function userModal(u) {
+  OD.modal({ title: u ? 'Edit user' : 'Add user', body: field('Username', 'username', { value: u?.username, req: true, v: 'username' }) + field('Email', 'email', { value: u?.email, v: 'email' }) + field('Role', 'role', { value: u?.role || 'viewer', opts: [['viewer', 'Viewer — read only'], ['technician', 'Technician — scans, helpdesk, docs, safe actions'], ['admin', 'Admin — everything']] }) + field(u ? 'New password (leave blank to keep)' : 'Password (min 12 chars)', 'password', { type: 'password', req: !u, v: 'min:12' }) + field('Disabled', 'disabled', { type: 'checkbox', value: u?.disabled }),
+    onOk: async el => { const f = OD.formData(el); if (!f.password) delete f.password; await api(u ? '/users/' + u.id : '/users', { method: u ? 'PUT' : 'POST', body: f }); reload(); } });
+}
+Object.assign(OD.acts, {
+  'us-new': () => userModal(), 'us-edit': el => userModal(USERS.find(u => u.id === +el.dataset.id)),
+  'us-del': el => OD.confirm('Delete this user?', async () => { await api('/users/' + el.dataset.id, { method: 'DELETE' }); reload(); }, { ok: 'Delete' }),
+  'us-mfa': el => OD.confirm('Turn off MFA for this user? They can enrol again at next sign-in. Use this when they lost their device and backup codes.', async () => { await api(`/users/${el.dataset.id}/mfa/reset`, { method: 'POST' }); OD.toast('MFA reset', 'ok'); reload(); }, { ok: 'Reset MFA' }),
+});
+
+/* ============================================================ server configuration */
+function waitRestart(url) {
+  const m = OD.modal({ title: 'Restarting…', footer: false, body: '<div class="gap"><span class="spin"></span> Waiting for the server to come back…</div>' });
+  let n = 0; const iv = setInterval(async () => { n++; try { const r = await fetch((url || '') + '/api/setup/status', { mode: url ? 'no-cors' : 'same-origin' }); if ((r.ok || r.type === 'opaque') && n > 2) { clearInterval(iv); url ? (location.href = url + '/') : location.reload(); } } catch (e) { /* still down */ } if (n > 90) { clearInterval(iv); m.close(); OD.toast('The server did not respond. Check the service and the new host/port.', 'err'); } }, 2000);
+}
+PANES.server = async p => {
+  const s = await api('/settings/server'), it = s.items, fld = (label, k, o = {}) => {
+    const lock = it[k].source === 'env';
+    return field(label, k, { value: it[k].value, ...o, attrs: (lock ? 'disabled ' : '') + (o.attrs || ''), hint: (o.hint ? o.hint + ' ' : '') + (lock ? 'Set by an environment variable — change it there.' : `Default ${it[k].default === '' ? '(none)' : it[k].default}.`) });
+  };
+  p.innerHTML = `${s.restart_required ? `<div class="banner warn">${icon('alert')}<div>Saved changes will apply after a restart. ${s.can_restart ? '' : 'This packaged build cannot restart itself; quit and reopen the app or restart the service.'} ${s.can_restart ? btn('Restart now', 'srv-restart', { cls: 'sm', extra: 'style="margin-left:8px"' }) : ''}</div></div>` : ''}
+    <div class="grid g2"><div class="card"><div class="hd"><h2>Network</h2></div><div class="bd">
+      ${fld('Listen address (host)', 'host', { req: true, v: 'host', hint: '127.0.0.1 = this computer only, 0.0.0.0 = all interfaces.' })}${fld('Port', 'port', { type: 'number', req: true, v: 'port' })}
+      ${fld('HTTPS certificate file (PEM)', 'tls_cert', { v: 'max:500', ph: '/path/fullchain.pem' })}${fld('HTTPS private key file', 'tls_key', { v: 'max:500', ph: '/path/privkey.pem' })}
+      <p class="hint">${s.tls_active ? badge('HTTPS on', 'ok') : badge('HTTP', 'unknown')} Provide both files to serve HTTPS directly, or keep HTTP behind a TLS reverse proxy.</p></div></div>
+    <div class="card"><div class="hd"><h2>Behaviour</h2></div><div class="bd">
+      ${fld('Sign-in session length (hours)', 'session_hours', { type: 'number', v: 'range:1-720' })}${fld('Worker processes', 'workers', { type: 'number', v: 'range:1-128' })}${fld('Log level', 'log_level', { opts: ['DEBUG', 'INFO', 'WARNING', 'ERROR'] })}
+      ${fld('Allow scanning public IP ranges', 'allow_public_scan', { type: 'checkbox' })}</div></div></div>
+    <div class="mt gap">${btn('Save configuration', 'srv-save', { cls: 'primary', icon: 'save' })}${s.can_restart ? btn('Restart server', 'srv-restart', { icon: 'refresh' }) : ''}</div>
+    <div class="mt">${card('Where things live', `<dl class="kv"><dt>Version</dt><dd>v${esc(s.version)} (${esc(s.mode)})</dd><dt>Data folder</dt><dd class="mono">${esc(s.data_dir)}</dd><dt>Config file</dt><dd class="mono">${esc(s.config_file)}</dd><dt>Log file</dt><dd class="mono">${esc(s.log_file)}</dd></dl><p class="hint">Precedence: environment variable, then the config file, then the default.</p>`)}</div>`;
+  p._s = s;
+};
+Object.assign(OD.acts, {
+  'srv-save': async () => { if (!OD.validate(pane())) return; const f = OD.formData(pane()), cur = pane()._s.items;
+    const body = { host: f.host.trim(), port: +f.port, session_hours: +f.session_hours, workers: +f.workers, allow_public_scan: !!f.allow_public_scan, log_level: f.log_level, tls_cert: f.tls_cert || '', tls_key: f.tls_key || '' };
+    if (!!body.tls_cert !== !!body.tls_key) throw new Error('Provide both the certificate and the key, or neither');
+    const r = await api('/settings/server', { method: 'PUT', body }); OD.toast('Saved — restart to apply', 'ok'); (r.warnings || []).forEach(w => OD.toast(w, 'err'));
+    if (r.locked_by_environment.length) OD.toast('Not changed (environment variable): ' + r.locked_by_environment.join(', '), 'err');
+    pane()._new = { port: body.port, tls: !!body.tls_cert, host: body.host, was: cur.port.running }; reload(); },
+  'srv-restart': () => OD.confirm('Restart the server now? Everyone is signed out of in-flight operations; running scans stop.', async () => { const s = await api('/settings/server'), port = s.items.port.value, tls = !!(s.items.tls_cert.value && s.items.tls_key.value);
+    await api('/settings/server/restart', { method: 'POST' }); const changed = port !== +(location.port || (location.protocol === 'https:' ? 443 : 80)) || tls !== (location.protocol === 'https:');
+    waitRestart(changed ? `${tls ? 'https' : 'http'}://${location.hostname}:${port}` : ''); }, { ok: 'Restart', danger: false }),
+});
+
+/* ============================================================ live discovery + enrolment */
+PANES.discovery = async p => {
+  const [r, creds] = await Promise.all([api('/live'), api('/credentials').catch(() => [])]), c = r.config, st = r.status;
+  const copt = [['', '— none (add as unmanaged) —'], ...creds.map(x => [x.id, `${x.name} (${x.kind})`])];
+  p.innerHTML = `<div class="grid g2"><div class="card"><div class="hd"><h2>Live device discovery</h2></div><div class="bd">
+      <p class="muted">Scans your networks on a timer and adds new hosts automatically. With a credential chosen, hosts are added as managed devices and scanned; without one they appear as unmanaged on the Network page. Online/offline status stays current.</p>
+      ${field('Enable live discovery', 'enabled', { type: 'checkbox', value: c.enabled })}${field('Check every (seconds)', 'interval_s', { type: 'number', value: c.interval_s, v: 'range:30-86400', req: true })}
+      ${field('Ranges (one CIDR per line)', 'ranges', { type: 'textarea', rows: 3, value: (c.ranges || []).join('\n'), ph: '10.0.0.0/24', hint: `Leave empty to use this computer's own networks: ${(r.auto_ranges || []).join(', ') || 'none detected'}` })}
+      ${field('Add found hosts as managed devices', 'auto_add', { type: 'checkbox', value: c.auto_add })}
+      <div class="row2">${field('Credential for Linux/macOS hosts', 'cred_unix', { value: c.cred_unix || '', opts: copt })}${field('Credential for Windows hosts', 'cred_windows', { value: c.cred_windows || '', opts: copt })}</div>
+      <div class="gap">${btn('Save', 'live-save', { cls: 'primary' })}${btn('Run now', 'live-run', { icon: 'play' })}</div></div></div>
+    <div class="grid" style="align-content:start">${card('Last run', `<dl class="kv"><dt>When</dt><dd>${st.last_run ? fmt.date(st.last_run) : 'not yet'}</dd><dt>Ranges</dt><dd class="mono">${esc((st.ranges || []).join(', ') || '—')}</dd><dt>Hosts found</dt><dd>${st.found}</dd><dt>Added</dt><dd>${st.added}</dd><dt>Error</dt><dd>${st.error ? badge(st.error, 'fail') : '—'}</dd></dl>`)}
+      ${card('Self-enrolment', `<p class="muted">Let a machine register itself when it comes online: it calls the enrolment endpoint with a token, and ITCenteral adds it using its source IP address. Mobile devices use per-device check-in tokens instead.</p>${r.enroll.enabled ? `<p>${badge('token active', 'ok')}</p><div class="gap">${btn('Rotate token', 'enr-new', { icon: 'refresh' })}${btn('Turn off', 'enr-off', { cls: 'danger' })}</div>` : btn('Create enrolment token', 'enr-new', { icon: 'key', cls: 'primary' })}`)}</div></div>`;
+};
+Object.assign(OD.acts, {
+  'live-save': async () => { const f = OD.formData(pane()), ranges = (f.ranges || '').split(/[\n,]+/).map(x => x.trim()).filter(Boolean), bad = ranges.find(x => OD.validators.cidr(x) !== true);
+    if (bad) throw new Error(`“${bad}” is not a valid CIDR range (example: 192.168.1.0/24)`); if (!OD.validate(pane())) return;
+    await api('/live', { method: 'PUT', body: { enabled: f.enabled, interval_s: +f.interval_s, ranges, auto_add: f.auto_add, cred_unix: f.cred_unix ? +f.cred_unix : null, cred_windows: f.cred_windows ? +f.cred_windows : null } }); OD.toast('Saved', 'ok'); reload(); },
+  'live-run': async () => { await api('/live/run', { method: 'POST' }); OD.toast('Discovery started — new hosts appear live', 'ok'); setTimeout(reload, 4000); },
+  'enr-off': () => OD.confirm('Turn off self-enrolment?', async () => { await api('/enroll/token', { method: 'DELETE' }); reload(); }, { ok: 'Turn off' }),
+  'enr-new': async () => { const r = await api('/enroll/token', { method: 'POST' }); const cmd = `curl -sS -X POST ${location.origin}/api/enroll -H 'Content-Type: application/json' -d '{"token":"${r.token}","name":"$(hostname)","os_family":"linux"}'`;
+    OD.modal({ title: 'Enrolment token', footer: false, body: `<div class="banner warn">${icon('alert')}<div>Shown once. Anyone with this token can add a device from their IP address. Rotate it to revoke.</div></div><div class="secret-box">${esc(r.token)}</div><h3 class="mt">Example (Linux)</h3><pre class="out">${esc(cmd)}</pre><div class="mt gap"><button class="btn primary" data-act="copy-text" data-text="${esc(r.token)}">${icon('copy')} Copy token</button><button class="btn" data-close>Done</button></div>` }); reload(); },
+});
+
+/* ============================================================ mobile thresholds */
+PANES.mobile = async p => {
+  const m = await api('/settings/mobile');
+  p.innerHTML = card('Mobile compliance thresholds', `<p class="muted">Android and iOS devices report their own posture; these values decide pass/fail for the OS-version and patch checks.</p><div class="row2">${field('Minimum iOS major version', 'min_ios', { type: 'number', value: m.min_ios, v: 'range:1-99' })}${field('Minimum Android major version', 'min_android', { type: 'number', value: m.min_android, v: 'range:1-99' })}</div>${field('Maximum age of the Android security patch (days)', 'patch_days', { type: 'number', value: m.patch_days, v: 'range:7-730' })}${btn('Save', 'mob-save', { cls: 'primary' })}
+    <p class="hint mt">ITCenteral evaluates reported posture only. Pushing profiles, locking or wiping phones needs Apple APNs / Google FCM and is out of scope.</p>`);
+};
+OD.acts['mob-save'] = async () => { if (!OD.validate(pane())) return; const f = OD.formData(pane()); await api('/settings/mobile', { method: 'PUT', body: { min_ios: +f.min_ios, min_android: +f.min_android, patch_days: +f.patch_days } }); OD.toast('Saved', 'ok'); };
+
+/* ============================================================ webhooks + hook activity */
+let WH = [], EVENTS = [];
+PANES.webhooks = async p => {
+  [WH, EVENTS] = await Promise.all([api('/webhooks'), api('/hooks/events')]); const log = await api('/hooks/log');
+  p.innerHTML = `<div class="grid">${card('Webhooks', `<p class="muted">ITCenteral sends a signed JSON POST (<code>X-ITCenteral-Signature: sha256=…</code>, HMAC of the body with your secret) when an event happens. Private-network and link-local targets are allowed only if you enter them deliberately; cloud-metadata addresses are blocked.</p>${table([{ h: 'Name', f: r => `<b>${esc(r.name)}</b><div class="muted mono">${esc(r.url)}</div>` }, { h: 'Events', f: r => `<span class="muted">${esc(r.events === '*' ? 'all events' : r.events)}</span>` }, { h: 'State', f: r => r.enabled ? badge('on', 'ok') : badge('off', 'unknown') }, { h: 'Last delivery', f: r => r.last_fired ? `${fmt.ago(r.last_fired)} ${badge(String(r.last_status), r.last_status >= 200 && r.last_status < 300 ? 'ok' : 'fail')}` : '—' },
+      { h: '', cls: 'right nowrap', f: r => btn('Test', 'wh-test', { id: r.id, cls: 'sm' }) + ' ' + btn('Edit', 'wh-edit', { id: r.id, cls: 'sm' }) + ' ' + btn('', 'wh-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) }], WH, { empty: 'No webhooks yet.' })}`, { actions: btn('Add webhook', 'wh-new', { icon: 'plus', cls: 'primary' }) })}
+    ${card('Recent hook activity', table([{ h: 'When', f: r => fmt.ago(r.ts) }, { h: 'Source', f: r => esc(r.source) }, { h: 'Event', f: r => `<span class="mono">${esc(r.event)}</span>` }, { h: 'Result', f: r => r.ok ? badge('ok', 'ok') : badge('failed', 'fail') }, { h: 'Detail', f: r => `<span class="muted">${esc(r.detail || '')}</span>` }], log, { empty: 'No hook activity yet.' }), { flush: true })}
+    ${card('Events you can subscribe to', `<div class="gap wrap">${EVENTS.map(e => `<code>${esc(e)}</code>`).join(' ')}</div>`)}</div>`;
+};
+function whModal(w) {
+  const sel = w ? (w.events === '*' ? ['*'] : w.events.split(',')) : ['*'];
+  OD.modal({ title: w ? 'Edit webhook' : 'Add webhook', wide: true, body: `<div class="row2">${field('Name', 'name', { value: w?.name, req: true, v: 'max:60' })}${field('URL', 'url', { value: w?.url, req: true, v: 'url', ph: 'https://example.com/hook' })}</div>${field(w?.has_secret ? 'Signing secret (blank keeps the current one)' : 'Signing secret (recommended)', 'secret', { type: 'password', v: 'max:200' })}
+    ${field('All events', 'ev_all', { type: 'checkbox', value: sel.includes('*') })}<div class="grid g3" style="gap:0 12px">${EVENTS.map(e => `<label class="chk"><input type="checkbox" name="ev:${esc(e)}" ${sel.includes(e) ? 'checked' : ''}> <span class="mono">${esc(e)}</span></label>`).join('')}</div>${field('Enabled', 'enabled', { type: 'checkbox', value: w ? w.enabled : true })}`,
+    onOk: async m => { const f = OD.formData(m), picked = EVENTS.filter(e => f['ev:' + e]); const events = f.ev_all || !picked.length ? '*' : picked.join(','); const body = { name: f.name, url: f.url, secret: f.secret || null, events, enabled: f.enabled }; await api(w ? '/webhooks/' + w.id : '/webhooks', { method: w ? 'PUT' : 'POST', body }); reload(); } });
+}
+Object.assign(OD.acts, {
+  'wh-new': () => whModal(), 'wh-edit': el => whModal(WH.find(x => x.id === +el.dataset.id)),
+  'wh-del': el => OD.confirm('Delete this webhook?', async () => { await api('/webhooks/' + el.dataset.id, { method: 'DELETE' }); reload(); }, { ok: 'Delete' }),
+  'wh-test': async el => { const r = await api(`/webhooks/${el.dataset.id}/test`, { method: 'POST' }); OD.toast('Receiver answered: ' + r.status, r.status >= 200 && r.status < 300 ? 'ok' : 'err'); reload(); },
+});
+
+/* ============================================================ plugins */
+PANES.plugins = async p => {
+  const r = await api('/plugins');
+  p.innerHTML = `<div class="banner warn">${icon('alert')}<div><b>Plugins run with the privileges of this app.</b> Browser plugins can read everything you can see; Python plugins run on the server. Install only code you trust. Python plugins are off unless an administrator allows them below.</div></div>
+    <div class="grid">${card('Installed plugins', table([{ h: 'Plugin', f: x => `<b>${esc(x.name)}</b> <span class="muted">v${esc(x.version)}</span><div class="muted">${esc(x.description)}</div>` }, { h: 'Provides', f: x => [x.ui ? badge('interface', 'low') : '', x.themes.length ? badge(x.themes.length + ' theme' + (x.themes.length > 1 ? 's' : ''), 'low') : '', x.hooks.length ? badge(x.hooks.length + ' hook' + (x.hooks.length > 1 ? 's' : ''), 'low') : '', x.has_python ? badge('python', 'high') : ''].join(' ') }, { h: 'Source', f: x => esc(x.origin) },
+      { h: 'Enabled', f: x => `<label class="chk" style="margin:0"><input type="checkbox" data-change="pl-toggle" data-id="${esc(x.id)}" ${x.enabled ? 'checked' : ''} aria-label="Enable ${esc(x.name)}"></label>`, cls: 'center' }, { h: '', cls: 'right', f: x => x.origin === 'user' ? btn('', 'pl-del', { id: x.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Remove"' }) : '' }], r.plugins, { empty: 'No plugins found.' }), { flush: true, actions: `<label class="btn primary" style="cursor:pointer">${icon('upload')} Install .zip<input type="file" id="plzip" accept=".zip" data-change="pl-install" style="display:none"></label>` })}
+    ${card('Python plugins', `<label class="chk"><input type="checkbox" data-change="pl-py" ${r.allow_python ? 'checked' : ''}> <span>Allow enabled plugins to run Python code on this server</span></label><p class="hint">Installing from the browser never accepts Python files — a plugin with server code must be copied by an administrator into <code class="mono">${esc(r.dir)}</code>. Plugin folders with <code>plugin.json</code> add pages, themes, styles and hooks; see docs/PLUGINS.md.</p>`)}</div>`;
+};
+Object.assign(OD.acts, {
+  'pl-toggle': async el => { await api(`/plugins/${el.dataset.id}/enabled`, { method: 'PUT', body: { enabled: el.checked } }); OD.toast(el.checked ? 'Enabled — reloading to apply' : 'Disabled — reloading to apply', 'ok'); setTimeout(() => location.reload(), 900); },
+  'pl-py': async el => { if (el.checked && !confirm('Python plugins run with full access to this server and its data. Allow them?')) { el.checked = false; return; } await api('/plugins/allow-python', { method: 'PUT', body: { allow: el.checked } }); OD.toast('Saved', 'ok'); },
+  'pl-del': el => OD.confirm('Remove this plugin and its files?', async () => { await api('/plugins/' + el.dataset.id, { method: 'DELETE' }); OD.toast('Removed — reloading', 'ok'); setTimeout(() => location.reload(), 800); }, { ok: 'Remove' }),
+  'pl-install': async el => { const f = el.files[0]; if (!f) return; if (f.size > 2e6) throw new Error('Plugin archives are limited to 2 MB');
+    const await_buf = await f.arrayBuffer(); const b64 = (() => { const u = new Uint8Array(await_buf); let o = ''; for (let i = 0; i < u.length; i += 8192) o += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(o); })(); const r = await api('/plugins/install', { method: 'POST', body: { zip_base64: b64 } }); OD.toast(`Installed “${r.id}”. Enable it to use it.`, 'ok'); el.value = ''; reload(); },
+});
+
+/* ============================================================ updates (the source repository is fixed and never shown) */
+PANES.updates = async p => {
+  const s = await api('/settings');
+  p.innerHTML = `<div class="grid g2">${card('Updates', `<dl class="kv"><dt>Installed</dt><dd><b>v${esc(s.version)}</b></dd><dt>Install type</dt><dd>${esc(s.mode)}</dd></dl><div class="mt">${btn('Check for updates', 'up-check', { icon: 'refresh', cls: 'primary' })}</div><p class="hint mt">Releases are fetched from the official ITCenteral project and verified (SHA-256) before installing.</p>`)}${card('Release', '<div id="up-out" class="muted">Click “Check for updates”.</div>')}</div>
+    <div class="grid g2 mt">${card('Self-service portal', `<p>Allow anyone who can reach this server to submit helpdesk tickets (rate limited, no login). Disabled by default.</p><label class="chk"><input type="checkbox" data-change="portal-toggle" ${s.portal_enabled ? 'checked' : ''}> Enable public ticket submission at <code>/portal</code></label>`)}
+    ${card('Security policy', `${field('Require multi-factor authentication for', 'require_mfa', { value: s.require_mfa, opts: [['off', 'Nobody (optional)'], ['admins', 'Administrators'], ['all', 'Everyone']], attrs: 'data-change="mfa-policy"' })}<p class="hint">Users without MFA are asked to set it up at their next sign-in. You must have MFA on your own account first.</p>`)}</div>`;
+};
+Object.assign(OD.acts, {
+  'portal-toggle': async el => { await api('/settings/portal', { method: 'PUT', body: { enabled: el.checked } }); OD.toast('Updated', 'ok'); },
+  'mfa-policy': async el => { try { await api('/settings/mfa-policy', { method: 'PUT', body: { mode: el.value } }); OD.toast('Policy saved', 'ok'); } catch (e) { reload(); throw e; } },
+  'up-check': async () => {
+    const r = await api('/update/check'), o = $('#up-out');
+    if (!r.configured) { o.innerHTML = `<div class="banner warn">${icon('alert')}<div>${esc(r.message || 'Update checking is not available.')}</div></div>`; return; }
+    o.innerHTML = r.available ? `<div class="banner">${icon('download')}<div>Version <b>${esc(r.latest)}</b> is available (you have ${esc(r.current)}).</div></div><pre class="out" style="max-height:200px">${esc(r.notes || 'No release notes')}</pre><div class="mt gap wrap">${r.mode === 'source' ? btn('Install update & restart', 'up-apply', { icon: 'download', cls: 'primary' }) : r.mode === 'packaged' && r.installer ? `<a class="btn primary" href="${esc(r.installer.url)}" rel="noopener">${icon('download')} Download installer</a>` : ''}${r.mode === 'source' ? btn('Roll back', 'up-rollback') : ''}</div>${r.mode === 'git-checkout' ? '<p class="hint">Git checkout detected — update with <code>git pull</code>.</p>' : ''}${r.mode === 'packaged' ? '<p class="hint">Desktop installs also update themselves automatically.</p>' : ''}`
+      : `<div class="banner ok">${icon('check')}<div>You are on the latest version (v${esc(r.current)}).</div></div>${r.mode === 'source' ? btn('Roll back to previous version', 'up-rollback') : ''}`;
+  },
+  'up-apply': () => OD.confirm('Download, verify (SHA-256) and install the update? The server restarts and the page reloads.', async () => { await api('/update/apply', { method: 'POST' }); waitRestart(); }, { ok: 'Update now', danger: false }),
+  'up-rollback': () => OD.confirm('Restore the previous version from backup and restart?', async () => { await api('/update/rollback', { method: 'POST' }); waitRestart(); }, { ok: 'Roll back' }),
+});
+
+/* ============================================================ logs */
+PANES.logs = async p => {
+  p.innerHTML = `<div class="toolbar"><input id="lq" data-live="log-load" placeholder="Filter text, e.g. a reference like a1b2c3" aria-label="Filter log" style="min-width:260px"><select id="ll" data-change="log-load" aria-label="Level"><option value="">All levels</option><option>WARNING</option><option>ERROR</option></select><select id="ln" data-change="log-load" aria-label="Lines"><option>200</option><option selected>400</option><option>1000</option></select><label class="chk" style="margin:0"><input type="checkbox" id="lauto" data-change="log-auto"> Auto-refresh</label><span class="grow"></span>${btn('Refresh', 'log-load', { icon: 'refresh' })}${btn('Download', 'log-dl', { icon: 'download' })}</div><p class="hint" id="lfile" style="margin-bottom:8px"></p><pre class="out" id="logout" style="max-height:65vh">Loading…</pre>`;
+  await OD.acts['log-load']();
+};
+let logT = null;
+OD.acts['log-load'] = async () => { clearTimeout(logT); logT = setTimeout(async () => { const out = $('#logout'); if (!out) return; const r = await api(`/logs?lines=${$('#ln').value}&q=${encodeURIComponent($('#lq').value)}&level=${$('#ll').value}`); $('#lfile').textContent = 'File: ' + r.file + ' · when something fails, search for the reference (ref xxxxxx) shown in the error.'; const bottom = out.scrollTop + out.clientHeight >= out.scrollHeight - 30; out.textContent = r.lines.join('\n') || '(no matching lines)'; if (bottom) out.scrollTop = out.scrollHeight; }, 150); };
+OD.acts['log-auto'] = el => { clearInterval(LOGT); if (el.checked) LOGT = setInterval(() => OD.acts['log-load'](), 4000); };
+OD.acts['log-dl'] = async () => { const r = await api(`/logs?lines=1000&q=${encodeURIComponent($('#lq').value)}&level=${$('#ll').value}`); OD.saveBlob(new Blob([r.lines.join('\n') + '\n'], { type: 'text/plain' }), 'itcenteral.log'); };
+
+/* ============================================================ audit */
+PANES.audit = async p => {
+  const rows = await api('/audit?limit=400');
+  p.innerHTML = `<div class="card">${table([{ h: 'Time', cls: 'nowrap', f: r => fmt.date(r.ts) }, { h: 'Actor', f: r => esc(r.actor) }, { h: 'Action', f: r => `<span class="mono">${esc(r.action)}</span>` }, { h: 'Target', f: r => esc(r.target) }, { h: 'Detail', f: r => `<span class="muted">${esc((r.detail || '').slice(0, 140))}</span>` }, { h: 'IP', f: r => `<span class="mono">${esc(r.ip)}</span>` }], rows)}</div>`;
+};
+})();

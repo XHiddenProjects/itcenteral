@@ -27,3 +27,5 @@ jobs:
         shell: bash
         run: |
           for f in frontend/*.js electron/*.js; do node --check "$f"; done
+      - name: Theme contrast (WCAG AA)
+        run: python scripts/check_contrast.py

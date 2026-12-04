@@ -263,3 +263,113 @@ def audit(stale_days: int = 90) -> dict:
                 "privileged_groups": priv, "findings": findings, "stale_days": stale_days}
     finally:
         c.unbind()
+
+
+# --------------------------------------------------------------------------- auto-detection
+_IGNORED_DOMAINS = {"workgroup", "local", "lan", "home", "localdomain", "internal", "localhost"}
+
+
+def _domain_candidates() -> list[dict]:
+    """Where an AD domain name can be learned without asking the admin."""
+    import json
+    import os
+    import re
+    import socket
+    found: dict[str, dict] = {}
+
+    def add(domain: str | None, source: str, evidence: int = 1) -> None:
+        d = (domain or "").strip().strip(".").lower()
+        if "." not in d or d.split(".")[-1] in _IGNORED_DOMAINS or d in _IGNORED_DOMAINS:
+            return
+        e = found.setdefault(d, {"domain": d, "sources": [], "joined_devices": 0})
+        if source not in e["sources"]:
+            e["sources"].append(source)
+        if source == "joined devices":
+            e["joined_devices"] += evidence
+
+    for r in db.q("SELECT info FROM devices WHERE os_family='windows'"):
+        try:
+            i = json.loads(r["info"] or "{}")
+        except ValueError:
+            continue
+        if i.get("domain_joined"):
+            add(i.get("domain"), "joined devices")
+    add(os.getenv("USERDNSDOMAIN"), "this computer's domain")
+    try:
+        add(socket.getfqdn().split(".", 1)[1] if "." in socket.getfqdn() else "", "this computer's DNS name")
+    except (OSError, IndexError):
+        pass
+    try:
+        for ln in open("/etc/resolv.conf"):
+            m = re.match(r"\s*(?:search|domain)\s+(.+)", ln)
+            if m:
+                for dom in m.group(1).split():
+                    add(dom, "DNS search domain")
+    except OSError:
+        pass
+    try:
+        m = re.search(r"default_realm\s*=\s*(\S+)", open("/etc/krb5.conf").read())
+        if m:
+            add(m.group(1), "Kerberos realm")
+    except OSError:
+        pass
+    return list(found.values())
+
+
+def _dc_hosts(domain: str) -> list[tuple[str, int]]:
+    import socket
+    hosts: list[tuple[str, int]] = []
+    try:
+        import dns.resolver
+        res = dns.resolver.Resolver()
+        res.lifetime = 3.0
+        for name in (f"_ldap._tcp.dc._msdcs.{domain}", f"_ldap._tcp.{domain}"):
+            try:
+                for rr in res.resolve(name, "SRV"):
+                    hosts.append((str(rr.target).rstrip("."), int(rr.port)))
+            except Exception:  # noqa: BLE001 - NXDOMAIN, timeout, no resolver
+                continue
+            if hosts:
+                break
+    except ImportError:
+        pass
+    if not hosts:  # AD publishes the domain name itself as an A record pointing at the DCs
+        try:
+            socket.getaddrinfo(domain, 389)
+            hosts.append((domain, 389))
+        except OSError:
+            pass
+    return hosts
+
+
+def _port_open(host: str, port: int) -> bool:
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=1.5):
+            return True
+    except OSError:
+        return False
+
+
+def autodetect() -> list[dict]:
+    """Suggest directory connection settings from this computer and from domain-joined Windows devices."""
+    out = []
+    for c in _domain_candidates():
+        dom = c["domain"]
+        dcs = _dc_hosts(dom)
+        pick, ldaps = None, False
+        for host, _port in dcs[:6]:
+            if _port_open(host, 636):
+                pick, ldaps = host, True
+                break
+            if pick is None and _port_open(host, 389):
+                pick = host
+        out.append({
+            "domain": dom, "sources": c["sources"], "joined_devices": c["joined_devices"],
+            "server": pick or (dcs[0][0] if dcs else ""), "reachable": bool(pick),
+            "use_ssl": ldaps, "port": 636 if ldaps else 389,
+            "base_dn": ",".join(f"DC={p}" for p in dom.split(".")),
+            "dc_count": len(dcs),
+        })
+    out.sort(key=lambda x: (not x["reachable"], -x["joined_devices"], x["domain"]))
+    return out

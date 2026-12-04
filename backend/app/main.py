@@ -13,16 +13,18 @@ from contextlib import asynccontextmanager
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import actions, ad, collectors, compliance, connectors, db, deploy, network, ops, security, updater, vulns
-from .errors import UserError, public_message
-from .config import APP_NAME, FRONTEND_DIR, HOST, PORT
+from . import (actions, ad, collectors, compliance, connectors, db, deploy, hooks, live, logsetup, mfa, mobile, names, network, ops,
+               plugins, routes_account, routes_admin, routes_docs, security, updater, vulns)
+from .config import APP_NAME, FRONTEND_DIR, HOST, PORT, TLS_CERT, TLS_KEY
+from .deps import dev_or_404, log, now
+from .errors import UserError, diagnose, public_message
 from .security import current_user, require
 from .version import __version__
 
+logsetup.setup()
 logger = logging.getLogger("itcenteral")
 SETUP_TOKEN = os.getenv("ITCENTERAL_SETUP_TOKEN") or secrets.token_urlsafe(18)
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-:]{0,253}[A-Za-z0-9])?$")
@@ -31,6 +33,7 @@ HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-:]{0,253}[A-Za-z0-9])?$")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init()
+    plugins.reload_python()
     ops.start_scheduler()
     if not db.one("SELECT 1 FROM users LIMIT 1"):
         print(f"\n{APP_NAME} first-run setup token: {SETUP_TOKEN}\nOpen http://{HOST}:{PORT} and create the admin account.\n", flush=True)
@@ -38,6 +41,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title=APP_NAME, version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(routes_account.router)
+app.include_router(routes_admin.router)
+app.include_router(routes_admin.assets_router)  # /plugin-assets/... (no /api prefix)
+app.include_router(routes_docs.router)
 
 
 @app.middleware("http")
@@ -76,27 +83,29 @@ async def update_error(_, e):
     return JSONResponse({"detail": public_message(e)}, status_code=409)
 
 
-def now() -> float:
-    return time.time()
-
-
-def log(user: dict, action: str, target: str = "", detail: str = "") -> None:
-    db.audit(user["username"], action, target, detail, user.get("ip", ""))
-
-
-def dev_or_404(dev_id: int) -> dict:
-    d = db.one("SELECT * FROM devices WHERE id=?", (dev_id,))
-    if not d:
-        raise HTTPException(404, "Device not found")
-    return d
+@app.exception_handler(Exception)
+async def unhandled(request: Request, e: Exception):
+    """Never leak internals: log the traceback under a short reference and return that reference."""
+    d = diagnose(e, f"{request.method} {request.url.path}")
+    return JSONResponse({"detail": f"Internal error (reference {d['ref']}). Administrators can find the details under Settings > Logs.",
+                         "ref": d["ref"]}, status_code=500)
 
 
 def pub_device(d: dict, full: bool = False) -> dict:
     info = json.loads(d.get("info") or "{}")
     out = {k: d[k] for k in ("id", "name", "address", "os_family", "protocol", "port", "credential_id", "tags", "role", "host_key",
-                             "allow_insecure_tls", "use_sudo", "status", "last_seen", "last_scan", "notes")}
+                             "allow_insecure_tls", "use_sudo", "status", "last_seen", "last_scan", "notes", "managed_by")}
+    out["mobile"] = d["os_family"] in mobile.MOBILE_FAMILIES
+    err = None
+    if d.get("last_error"):
+        try:
+            err = {**json.loads(d["last_error"]), "at": d.get("last_error_at")}
+        except ValueError:
+            err = None
+    out["last_error"] = err
+    mac = info.get("mac") or d.get("asset_mac") or ""
     out["summary"] = {"os_name": info.get("os_name", ""), "model": info.get("model", ""), "serial": info.get("serial", ""),
-                      "uptime_s": info.get("uptime_s"), "hostname": info.get("hostname", ""),
+                      "uptime_s": info.get("uptime_s"), "hostname": names.short_name(info.get("hostname", "")), "mac": mac,
                       "ip": next((ip for n in info.get("nics", []) for ip in (n.get("ips") or []) if ip and ":" not in ip), "")}
     for k in ("crit", "high", "open_findings", "cpass", "cfail"):
         if k in d:
@@ -116,6 +125,11 @@ class SetupIn(BaseModel):
 class LoginIn(BaseModel):
     username: str
     password: str
+
+
+class MfaLoginIn(BaseModel):
+    mfa_token: str
+    code: str = Field(min_length=6, max_length=20)
 
 
 @app.get("/api/setup/status")
@@ -139,6 +153,15 @@ def setup(body: SetupIn, request: Request):
     return {"token": security.make_token(u), "user": {"username": u["username"], "role": u["role"]}}
 
 
+def _session(u: dict, ip: str) -> dict:
+    db.update("users", u["id"], last_login=now())
+    db.audit(u["username"], "login", "", "", ip)
+    hooks.emit("user.login", {"user": u["username"]})
+    need = security.mfa_required_for(u) and not u["mfa_enabled"]
+    return {"token": security.make_token(u, **({"enroll_only": True} if need else {})),
+            "user": {"username": u["username"], "role": u["role"]}, "mfa_enroll_required": need}
+
+
 @app.post("/api/auth/login")
 def login(body: LoginIn, request: Request):
     ip = request.client.host if request.client else "?"
@@ -154,14 +177,35 @@ def login(body: LoginIn, request: Request):
         raise HTTPException(401, "Invalid username or password")
     for k in keys:
         security.throttle_clear(k)
-    db.update("users", u["id"], last_login=now())
-    db.audit(u["username"], "login", "", "", ip)
-    return {"token": security.make_token(u), "user": {"username": u["username"], "role": u["role"]}}
+    if u["mfa_enabled"]:  # password accepted; a second factor is still required before any session exists
+        return {"mfa_required": True, "mfa_token": security.mfa_challenge_token(u)}
+    return _session(u, ip)
+
+
+@app.post("/api/auth/login/mfa")
+def login_mfa(body: MfaLoginIn, request: Request):
+    ip = request.client.host if request.client else "?"
+    name = security.read_mfa_challenge(body.mfa_token)
+    keys = [f"mfa:{name.lower()}", f"ip:{ip}"]
+    for k in keys:
+        security.throttle_check(k)
+    u = db.one("SELECT * FROM users WHERE username=?", (name,))
+    if not u or u["disabled"] or not u["mfa_enabled"]:
+        raise HTTPException(401, "Verification failed")
+    if not routes_account._check_second_factor(u, body.code):
+        for k in keys:
+            security.throttle_fail(k)
+        db.audit(name, "mfa_failed", "", "", ip)
+        raise HTTPException(401, "That code is not valid or was already used")
+    for k in keys:
+        security.throttle_clear(k)
+    return _session(u, ip)
 
 
 @app.get("/api/auth/me")
 def me(user: dict = Depends(current_user)):
-    return {"username": user["username"], "role": user["role"], "version": __version__}
+    return {"username": user["username"], "role": user["role"], "version": __version__, "mfa_enabled": bool(user["mfa_enabled"]),
+            "email": user["email"], "mfa_enroll_required": security.mfa_required_for(user) and not user["mfa_enabled"]}
 
 
 class PwChange(BaseModel):
@@ -190,7 +234,7 @@ class UserIn(BaseModel):
 
 @app.get("/api/users")
 def users(user: dict = Depends(require("admin"))):
-    return db.q("SELECT id,username,role,email,disabled,created,last_login FROM users ORDER BY username")
+    return db.q("SELECT id,username,role,email,disabled,created,last_login,mfa_enabled FROM users ORDER BY username")
 
 
 @app.post("/api/users")
@@ -279,9 +323,9 @@ def del_cred(cid: int, user: dict = Depends(require("admin"))):
 # =========================================================================== devices
 class DeviceIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    address: str
-    os_family: Literal["windows", "linux", "macos"]
-    protocol: Optional[Literal["ssh", "winrm", "winrm-https"]] = None
+    address: str = Field("", max_length=253)
+    os_family: Literal["windows", "linux", "macos", "android", "ios"]
+    protocol: Optional[Literal["ssh", "winrm", "winrm-https", "mobile"]] = None
     port: Optional[int] = Field(None, ge=1, le=65535)
     credential_id: Optional[int] = None
     tags: str = ""
@@ -291,20 +335,29 @@ class DeviceIn(BaseModel):
     notes: str = ""
 
 
-def _norm_device(b: DeviceIn) -> dict:
-    if not HOST_RE.match(b.address):
-        raise HTTPException(400, f"Invalid address: {b.address}")
-    proto = b.protocol or ("winrm-https" if b.os_family == "windows" else "ssh")
-    if (b.os_family == "windows") != proto.startswith("winrm"):
-        raise HTTPException(400, "Windows requires winrm/winrm-https; Linux/macOS require ssh")
+def _norm_device(b: DeviceIn, self_id: int | None = None) -> dict:
+    mob = b.os_family in mobile.MOBILE_FAMILIES
+    address = b.address.strip()
+    if mob:
+        address = address or f"mobile-{secrets.token_hex(4)}"
+        proto = "mobile"
+    else:
+        if not address or not HOST_RE.match(address):
+            raise HTTPException(400, f"Invalid address: {b.address or '(empty)'}")
+        proto = b.protocol or ("winrm-https" if b.os_family == "windows" else "ssh")
+        if (b.os_family == "windows") != proto.startswith("winrm"):
+            raise HTTPException(400, "Windows requires winrm/winrm-https; Linux/macOS require ssh")
+    dup = db.one("SELECT id FROM devices WHERE address=? AND COALESCE(port,0)=COALESCE(?,0)", (address, b.port))
+    if dup and dup["id"] != self_id:
+        raise HTTPException(409, "A device with this address and port already exists")
     if b.credential_id and not db.one("SELECT 1 FROM credentials WHERE id=?", (b.credential_id,)):
         raise HTTPException(400, "Credential not found")
-    return dict(name=b.name, address=b.address, os_family=b.os_family, protocol=proto, port=b.port, credential_id=b.credential_id,
+    return dict(name=b.name.strip(), address=address, os_family=b.os_family, protocol=proto, port=b.port, credential_id=None if mob else b.credential_id,
                 tags=",".join(t.strip() for t in b.tags.split(",") if t.strip()), role=b.role,
                 allow_insecure_tls=int(b.allow_insecure_tls), use_sudo=int(b.use_sudo), notes=b.notes)
 
 
-DEVICE_LIST_SQL = """SELECT d.*,
+DEVICE_LIST_SQL = """SELECT d.*, (SELECT a.mac FROM net_assets a WHERE a.address=d.address) asset_mac,
  (SELECT COUNT(*) FROM findings f WHERE f.device_id=d.id AND f.status='open' AND f.severity='critical') crit,
  (SELECT COUNT(*) FROM findings f WHERE f.device_id=d.id AND f.status='open' AND f.severity='high') high,
  (SELECT COUNT(*) FROM findings f WHERE f.device_id=d.id AND f.status='open') open_findings,
@@ -320,21 +373,38 @@ def devices(user: dict = Depends(current_user)):
 
 @app.post("/api/devices")
 def add_device(body: DeviceIn, user: dict = Depends(require("technician"))):
-    did = db.insert("devices", created=now(), **_norm_device(body))
-    log(user, "device_create", body.name, body.address)
-    return {"id": did}
+    vals = _norm_device(body)
+    out = {}
+    if vals["os_family"] in mobile.MOBILE_FAMILIES:
+        tok, h = mobile.new_token()
+        vals["mobile_token"] = h
+        out["mobile_token"] = tok  # shown once
+    did = db.insert("devices", created=now(), managed_by="manual", **vals)
+    db.sync_assets()
+    log(user, "device_create", body.name, vals["address"])
+    hooks.emit("device.created", {"device_id": did, "name": vals["name"], "address": vals["address"], "via": "manual"})
+    return {"id": did, **out}
 
 
 @app.post("/api/devices/bulk")
 def bulk_devices(rows: list[DeviceIn], user: dict = Depends(require("technician"))):
     if len(rows) > 2000:
         raise HTTPException(400, "Too many rows")
-    n = 0
-    for r in rows:
-        db.insert("devices", created=now(), **_norm_device(r))
-        n += 1
-    log(user, "device_bulk_import", str(n))
-    return {"imported": n}
+    prepared = []
+    for i, r in enumerate(rows, 1):  # validate everything first so a bad row cannot leave a half-imported file
+        try:
+            v = _norm_device(r)
+        except HTTPException as e:
+            raise HTTPException(e.status_code, f"Row {i} ({r.name}): {e.detail}")
+        if any(p["address"] == v["address"] for p in prepared):
+            raise HTTPException(409, f"Row {i} ({r.name}): address {v['address']} appears twice in the file")
+        prepared.append(v)
+    for v in prepared:
+        db.insert("devices", created=now(), managed_by="import", **v)
+    db.sync_assets()
+    log(user, "device_bulk_import", str(len(prepared)))
+    hooks.emit("device.created", {"count": len(prepared), "via": "import"})
+    return {"imported": len(prepared)}
 
 
 @app.get("/api/devices/{dev_id}")
@@ -351,11 +421,17 @@ def device_detail(dev_id: int, user: dict = Depends(current_user)):
 @app.put("/api/devices/{dev_id}")
 def edit_device(dev_id: int, body: DeviceIn, user: dict = Depends(require("technician"))):
     d = dev_or_404(dev_id)
-    vals = _norm_device(body)
+    vals = _norm_device(body, dev_id)
     if vals["address"] != d["address"]:
         vals["host_key"] = None  # re-pin on next connect
+    if vals["os_family"] != d["os_family"] and (vals["os_family"] in mobile.MOBILE_FAMILIES) != (d["os_family"] in mobile.MOBILE_FAMILIES):
+        raise HTTPException(400, "A device cannot switch between desktop/server and mobile. Add it as a new device instead.")
+    if d["os_family"] in mobile.MOBILE_FAMILIES:
+        vals["address"] = d["address"]
     db.update("devices", dev_id, **vals)
+    db.sync_assets()
     log(user, "device_edit", d["name"])
+    hooks.emit("device.updated", {"device_id": dev_id, "name": vals["name"]})
     return {"ok": True}
 
 
@@ -370,17 +446,37 @@ def clear_hostkey(dev_id: int, user: dict = Depends(require("admin"))):
 @app.delete("/api/devices/{dev_id}")
 def del_device(dev_id: int, user: dict = Depends(require("admin"))):
     d = dev_or_404(dev_id)
-    db.run("DELETE FROM devices WHERE id=?", (dev_id,))
+    db.run("DELETE FROM devices WHERE id=?", (dev_id,))  # software, findings and compliance rows cascade
+    db.run("UPDATE tickets SET device_id=NULL WHERE device_id=?", (dev_id,))
+    db.run("UPDATE tasks SET device_id=NULL WHERE device_id=?", (dev_id,))
+    db.run("UPDATE deployment_runs SET device_id=NULL WHERE device_id=?", (dev_id,))
+    db.sync_assets()  # the discovered host becomes "unmanaged" again
     log(user, "device_delete", d["name"])
+    hooks.emit("device.deleted", {"device_id": dev_id, "name": d["name"], "address": d["address"]})
+    ops.snapshot_metrics(force=True)
     return {"ok": True}
 
 
 @app.post("/api/devices/{dev_id}/test")
 def device_test(dev_id: int, user: dict = Depends(require("technician"))):
     d = dev_or_404(dev_id)
-    res = connectors.test(d)
-    db.update("devices", dev_id, status="online", last_seen=now())
+    if d["os_family"] in mobile.MOBILE_FAMILIES:
+        raise HTTPException(400, "Phones and tablets are not contacted directly. They report through the check-in API.")
+    try:
+        res = connectors.test(d)
+    except Exception as e:  # noqa: BLE001
+        diag = diagnose(e, f"connection test for {d['name']}")
+        db.update("devices", dev_id, status="offline", last_error=json.dumps(diag), last_error_at=now())
+        raise HTTPException(502, f"{diag['message']} {diag['hint']} (ref {diag['ref']})")
+    db.update("devices", dev_id, status="online", last_seen=now(), last_error=None, last_error_at=None)
     return res
+
+
+@app.get("/api/devices/{dev_id}/tasks")
+def device_tasks(dev_id: int, user: dict = Depends(current_user)):
+    """Scan and action history for one device, including failures and where to look next."""
+    dev_or_404(dev_id)
+    return db.q("SELECT id,kind,status,created,finished,created_by,log FROM tasks WHERE device_id=? ORDER BY id DESC LIMIT 30", (dev_id,))
 
 
 @app.get("/api/devices/{dev_id}/software")
@@ -405,7 +501,7 @@ def scan(dev_id: int, body: ScanIn, user: dict = Depends(require("technician")))
     d = dev_or_404(dev_id)
     fn = {"inventory": ops.inventory, "vulns": ops.vuln_scan, "full": ops.full_scan}[body.mode]
     log(user, "scan", d["name"], body.mode)
-    return {"task_id": ops.submit(f"scan:{body.mode}", d["name"], lambda lg: fn(dev_id, lg), user["username"])}
+    return {"task_id": ops.submit(f"scan:{body.mode}", d["name"], lambda lg: fn(dev_id, lg), user["username"], device_id=dev_id)}
 
 
 class FleetScanIn(BaseModel):
@@ -473,12 +569,15 @@ def dashboard(user: dict = Depends(current_user)):
                   WHERE f.status='open' AND f.severity IN ('critical','high') GROUP BY d.id ORDER BY kev DESC, n DESC LIMIT 6""")
     return {
         "devices": {"total": len(devs), "online": sum(d["status"] == "online" for d in devs), "offline": sum(d["status"] == "offline" for d in devs),
-                    "by_os": {f: sum(d["os_family"] == f for d in devs) for f in ("windows", "linux", "macos")}},
+                    "by_os": {f: sum(d["os_family"] == f for d in devs) for f in ("windows", "linux", "macos", "android", "ios")}},
         "findings": {"critical": sev.get("critical", 0), "high": sev.get("high", 0), "medium": sev.get("medium", 0), "low": sev.get("low", 0),
                      "kev": db.one("SELECT COUNT(*) n FROM findings WHERE status='open' AND kev=1")["n"]},
         "compliance_pct": round(100 * (cp.get("p") or 0) / total) if total else None,
         "tickets": {s: db.one("SELECT COUNT(*) n FROM tickets WHERE status=?", (s,))["n"] for s in ("open", "in_progress", "waiting")},
         "monitors": {"up": db.one("SELECT COUNT(*) n FROM monitors WHERE status='up'")["n"], "down": db.one("SELECT COUNT(*) n FROM monitors WHERE status='down'")["n"]},
+        "kinds": {r["kind"]: r["n"] for r in db.q("SELECT kind, COUNT(*) n FROM findings WHERE status='open' GROUP BY kind")},
+        "trend": db.q("SELECT ts,devices,online,critical,high,medium,low,compliance FROM metrics WHERE ts > ? ORDER BY ts", (time.time() - 30 * 86400,))[-240:],
+        "never_scanned": db.one("SELECT COUNT(*) n FROM devices WHERE last_scan IS NULL AND os_family NOT IN ('android','ios')")["n"],
         "top_risk": top, "recent_tasks": db.q("SELECT id,kind,target,status,created FROM tasks ORDER BY id DESC LIMIT 8"),
         "update": db.get_setting("update_status"), "version": __version__,
     }
@@ -525,7 +624,7 @@ def compliance_overview(user: dict = Depends(current_user)):
 class PolicyIn(BaseModel):
     name: str
     description: str = ""
-    os_family: Literal["", "windows", "linux", "macos"] = ""
+    os_family: Literal["", "windows", "linux", "macos", "android", "ios"] = ""
     tag_filter: str = ""
     checks: list[str]
     auto_remediate: bool = False
@@ -704,6 +803,35 @@ def packages(user: dict = Depends(current_user)):
     return rows
 
 
+@app.post("/api/packages/upload")
+async def upload_package_file(request: Request, filename: str, user: dict = Depends(require("admin"))):
+    """Raw-body upload (the browser sends the File itself), streamed to disk and hashed. Admin only."""
+    try:
+        if int(request.headers.get("content-length", "0")) > deploy.MAX_UPLOAD:
+            raise HTTPException(413, f"File is larger than the {deploy.MAX_UPLOAD // (1024 * 1024)} MB limit")
+    except ValueError:
+        raise HTTPException(400, "Bad Content-Length")
+    up = deploy.Uploader(filename)  # validates the name/extension before anything is written
+    try:
+        async for chunk in request.stream():
+            up.write(chunk)
+        info = up.finish(user["username"])
+    except BaseException:
+        up.abort()
+        raise
+    log(user, "package_upload", filename, f"{info['size']} bytes sha256={info['sha256'][:12]}")
+    return info
+
+
+@app.get("/dl/{token}", include_in_schema=False)
+def download_link(token: str, request: Request):
+    """One-time, device-bound download of an uploaded installer (used by Windows targets)."""
+    r = deploy.redeem_link(token, request.client.host if request.client else "")
+    if not r:
+        raise HTTPException(404, "Not found")
+    return FileResponse(r[0], filename=r[1], media_type="application/octet-stream")
+
+
 @app.post("/api/packages")
 def add_package(body: PackageIn, user: dict = Depends(require("admin"))):
     deploy.validate_defs(body.defs)
@@ -711,6 +839,7 @@ def add_package(body: PackageIn, user: dict = Depends(require("admin"))):
         pid = db.insert("packages", name=body.name, description=body.description, version=body.version, defs=json.dumps(body.defs), created=now())
     except Exception:
         raise HTTPException(409, "Package name exists")
+    deploy.gc_files()
     log(user, "package_create", body.name)
     return {"id": pid}
 
@@ -719,6 +848,7 @@ def add_package(body: PackageIn, user: dict = Depends(require("admin"))):
 def edit_package(pid: int, body: PackageIn, user: dict = Depends(require("admin"))):
     deploy.validate_defs(body.defs)
     db.update("packages", pid, name=body.name, description=body.description, version=body.version, defs=json.dumps(body.defs))
+    deploy.gc_files()
     log(user, "package_edit", body.name)
     return {"ok": True}
 
@@ -726,6 +856,7 @@ def edit_package(pid: int, body: PackageIn, user: dict = Depends(require("admin"
 @app.delete("/api/packages/{pid}")
 def del_package(pid: int, user: dict = Depends(require("admin"))):
     db.run("DELETE FROM packages WHERE id=?", (pid,))
+    deploy.gc_files()
     log(user, "package_delete", str(pid))
     return {"ok": True}
 
@@ -789,12 +920,34 @@ def assets(user: dict = Depends(current_user)):
                    ORDER BY a.address""")
     for r in rows:
         r["ports"], r["snmp"] = json.loads(r["ports"] or "[]"), json.loads(r["snmp"] or "{}")
-    rows.sort(key=lambda r: tuple(int(x) for x in r["address"].split(".")))
+        r["hostname"] = names.short_name(r["hostname"] or "")  # computer name only, never name.domain
+
+    def key(r):
+        try:
+            return (0, tuple(int(x) for x in r["address"].split(".")))
+        except ValueError:
+            return (1, (0,), r["address"])
+    rows.sort(key=key)
     return rows
+
+
+@app.get("/api/network/topology")
+def topology(user: dict = Depends(current_user)):
+    """Nodes for the network map: discovered hosts grouped by /24, flagged managed/unmanaged."""
+    nodes = []
+    for a in db.q("SELECT a.*, d.name device_name, d.status device_status, d.os_family FROM net_assets a LEFT JOIN devices d ON d.id=a.device_id"):
+        ports = json.loads(a["ports"] or "[]")
+        nodes.append({"id": a["id"], "address": a["address"], "name": names.short_name(a["hostname"] or "") or a["device_name"] or a["address"],
+                      "mac": a["mac"], "os": a["os_guess"] or "Unknown", "managed": bool(a["device_id"]), "device_id": a["device_id"],
+                      "status": a["device_status"] or "unmanaged", "ports": ports, "subnet": ".".join(a["address"].split(".")[:3]) + ".0/24"})
+    return {"nodes": nodes, "monitors": db.q("SELECT id,name,kind,target,status FROM monitors")}
 
 
 @app.delete("/api/network/assets/{aid}")
 def del_asset(aid: int, user: dict = Depends(require("technician"))):
+    a = db.one("SELECT device_id FROM net_assets WHERE id=?", (aid,))
+    if a and a["device_id"]:
+        raise HTTPException(409, "This host is a managed device. Delete the device first, then it can be removed from discovery.")
     db.run("DELETE FROM net_assets WHERE id=?", (aid,))
     return {"ok": True}
 
@@ -832,11 +985,9 @@ def adopt(aid: int, body: AdoptIn, user: dict = Depends(require("technician"))):
     a = db.one("SELECT * FROM net_assets WHERE id=?", (aid,))
     if not a:
         raise HTTPException(404, "Not found")
-    ports = json.loads(a["ports"] or "[]")
-    proto = "ssh" if body.os_family != "windows" else ("winrm-https" if 5986 in ports or 5985 not in ports else "winrm")
-    did = db.insert("devices", name=body.name or a["hostname"] or a["address"], address=a["address"], os_family=body.os_family,
-                    protocol=proto, credential_id=body.credential_id, created=now())
-    db.update("net_assets", aid, device_id=did)
+    if not db.one("SELECT 1 FROM credentials WHERE id=?", (body.credential_id,)):
+        raise HTTPException(400, "Credential not found")
+    did = live.adopt(a, body.os_family, body.credential_id, body.name, managed_by="manual")
     log(user, "asset_adopt", a["address"])
     return {"device_id": did}
 
@@ -906,6 +1057,12 @@ def ad_save(body: ADConfigIn, user: dict = Depends(require("admin"))):
     ad.save_config(body.model_dump())
     log(user, "ad_config", body.server)
     return {"ok": True}
+
+
+@app.get("/api/ad/autodetect")
+def ad_autodetect(user: dict = Depends(require("admin"))):
+    """Suggest directory settings from this computer and from domain-joined Windows devices."""
+    return {"suggestions": ad.autodetect(), "configured": bool(ad.get_config())}
 
 
 @app.post("/api/ad/test")
@@ -1011,7 +1168,7 @@ def del_job(jid: int, user: dict = Depends(require("admin"))):
 
 @app.get("/api/tasks")
 def tasks(user: dict = Depends(current_user)):
-    return db.q("SELECT id,kind,target,status,created,finished,created_by FROM tasks ORDER BY id DESC LIMIT 100")
+    return db.q("SELECT id,kind,target,status,created,finished,created_by,device_id FROM tasks ORDER BY id DESC LIMIT 100")
 
 
 @app.get("/api/tasks/{tid}")
@@ -1075,7 +1232,7 @@ def update_check(user: dict = Depends(require("admin"))):
 
 @app.post("/api/update/apply")
 def update_apply(user: dict = Depends(require("admin"))):
-    log(user, "update_apply", updater.repo())
+    log(user, "update_apply", f"from v{__version__}")
     return updater.apply()
 
 
@@ -1085,24 +1242,11 @@ def update_rollback(user: dict = Depends(require("admin"))):
     return updater.rollback()
 
 
-class UpdateSettingsIn(BaseModel):
-    repo: str = Field(pattern=r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
-    token: Optional[str] = None
-
-
 @app.get("/api/settings")
 def get_settings(user: dict = Depends(require("admin"))):
-    return {"update_repo": updater.repo(), "has_token": bool(db.get_setting("update_token")), "portal_enabled": bool(db.get_setting("portal_enabled", False)),
-            "mode": updater.install_mode(), "version": __version__}
-
-
-@app.put("/api/settings/update")
-def save_update_settings(body: UpdateSettingsIn, user: dict = Depends(require("admin"))):
-    db.set_setting("update_repo", body.repo)
-    if body.token:
-        db.set_setting("update_token", security.seal({"t": body.token}).decode())
-    log(user, "settings_update", body.repo)
-    return {"ok": True}
+    # the update source is fixed (ITCENTERAL_REPO is for deployers only) and is never shown or editable in the UI
+    return {"portal_enabled": bool(db.get_setting("portal_enabled", False)), "mode": updater.install_mode(), "version": __version__,
+            "require_mfa": db.get_setting("require_mfa", "off")}
 
 
 class PortalToggle(BaseModel):
@@ -1116,11 +1260,39 @@ def toggle_portal(body: PortalToggle, user: dict = Depends(require("admin"))):
     return {"ok": True}
 
 
-# =========================================================================== static UI
-if FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="ui")
+# =========================================================================== static UI (clean URLs, single-page app)
+def _static_file(rel: str):
+    base = FRONTEND_DIR.resolve()
+    f = (base / rel).resolve()
+    try:
+        f.relative_to(base)
+    except ValueError:
+        return None
+    return f if f.is_file() else None
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def ui(full_path: str):
+    if full_path.startswith("api/"):
+        raise HTTPException(404, "Not found")
+    if full_path in ("index.html", "portal.html"):  # no .html in the address bar
+        return RedirectResponse("/" if full_path == "index.html" else "/portal", status_code=308)
+    if full_path == "portal":
+        full_path = "portal.html"
+    f = _static_file(full_path) if full_path else None
+    if f and f.name != "index.html":
+        return FileResponse(f, headers={"Cache-Control": "no-cache"})
+    if "." in full_path.rsplit("/", 1)[-1]:
+        raise HTTPException(404, "Not found")
+    index = _static_file("index.html")
+    if not index:
+        raise HTTPException(404, "UI not found")
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 def cli() -> None:
     import uvicorn
-    uvicorn.run(app, host=HOST, port=PORT, log_level="info")
+    kw = {}
+    if TLS_CERT and TLS_KEY:
+        kw = {"ssl_certfile": TLS_CERT, "ssl_keyfile": TLS_KEY}
+    uvicorn.run(app, host=HOST, port=PORT, log_level="info", **kw)

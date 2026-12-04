@@ -123,6 +123,19 @@ class SSHConnector:
             logger.warning("SSH command on %s failed: %r", self.device["address"], ex)
             return Result(124, "", "Command failed or timed out")
 
+    def put(self, local, remote: str) -> None:
+        """Copy a file to the device over SFTP (mode 0600; the install command runs it with sudo)."""
+        try:
+            sftp = self.client.open_sftp()
+            try:
+                sftp.put(str(local), remote)
+                sftp.chmod(remote, 0o600)
+            finally:
+                sftp.close()
+        except (OSError, paramiko.SSHException) as e:
+            logger.warning("SFTP upload to %s failed: %r", self.device["address"], e)
+            raise ConnectError("Could not copy the file to the device over SFTP: " + _why(e) + ". Check that the SSH server allows the sftp subsystem and /tmp has free space.")
+
     def close(self) -> None:
         self.client.close()
 

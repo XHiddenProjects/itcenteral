@@ -1,0 +1,8 @@
+{
+  "id": "python-audit-log",
+  "name": "Server hook example (Python)",
+  "version": "1.0.0",
+  "description": "Logs critical findings and offline devices to the server log. Runs only if an administrator allows Python plugins and enables it.",
+  "author": "ITCenteral",
+  "hooks": ["finding.critical", "device.offline"]
+}

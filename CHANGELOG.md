@@ -3,6 +3,43 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.6] - 2026-12-04
+
+### Added
+
+- **Documentation builder:** spaces and nested pages with three editors (Markdown, block and diagram), Mermaid diagrams, tags, search, version history with restore, conflict detection when two people edit the same page, Markdown/HTML export, and optional password protection per space or page. A document password is an access barrier in the app, **not** encryption at rest.
+- **Markdown editor** with live preview for knowledge-base articles, tickets and docs. Rendering is sanitised; Mermaid runs in strict mode under the existing CSP.
+- **MFA and secret keys:** TOTP authenticator apps with QR enrolment and single-use backup codes, personal API keys (`itc_...`, stored only as hashes, cannot manage MFA or mint keys), an administrator reset, and an optional "require MFA" policy.
+- **Mobile device management (Android and iOS):** devices check in with a per-device token; compliance checks cover OS version, screen lock, encryption, root/jailbreak, patch level, Play Protect and more.
+- **Live device updater:** devices that appear on the network or enrol themselves are added automatically and the UI refreshes without reloading.
+- **Active Directory auto-detect** from DNS and the host's domain.
+- **Plugins:** themes, styles, UI scripts, custom validators, a hook/event bus, and opt-in Python server hooks. See `docs/PLUGINS.md`.
+- **Server configuration page:** host, port, TLS, workers and more, with environment-variable locks shown. Applying a change offers a restart.
+- **Deployment from an uploaded file:** packages can use an uploaded installer (`.msi .exe .pkg .deb .rpm`) instead of a URL. Files are stored by SHA-256; Linux/macOS targets receive them over SFTP and Windows targets download from a one-time, device-bound link. The hash is verified on the device before installing. Limit set by `ITCENTERAL_MAX_UPLOAD_MB` (default 512).
+- Autofill for assignees and requesters, and a form validation framework with custom validators.
+- Network map, dashboard visualisers (donut, gauge, trend, bars, heatmap), MAC address of the host ITCenteral runs on, and a Compliance & MDM page.
+- Clean URLs without extensions (`/devices/12`, `/portal`); old `#/` links still work.
+
+### Changed
+
+- New design system with four themes (light, dark, midnight, high contrast) checked for WCAG AA contrast in CI, a collapsible sidebar, a command palette (Ctrl+K) and a responsive layout without overlap.
+- Discovery and device lists show the computer name only, without the domain suffix.
+- The update source is fixed and no longer shown or editable in Settings; a private-repository token can only be supplied through `ITCENTERAL_UPDATE_TOKEN`.
+- Select-all checkboxes toggle (select and deselect) and show the partial state.
+
+### Fixed
+
+- **Scan failures are explained:** a failed scan stores a reference, a code (`E-USER`, `E-PARSE`, `E-TIMEOUT`, `E-NET`, `E-DB`, `E-INTERNAL`), a message and a hint, shown on the device with a link to the Activity tab.
+- **Removing a device** turns the matching network host into *unmanaged* everywhere, and duplicate addresses return a clear 409 instead of an error.
+- **Internal server errors:** unexpected errors now return a reference ID instead of a bare 500, with the details in the server log. A test visits every GET endpoint to make sure none returns 500.
+- Hard-to-read text and borders in dark themes.
+- Plugin assets are served from `/plugin-assets/...` as the UI expects.
+
+### Security
+
+- `SECURITY.md` documents MFA, API keys, the plugin trust model, document passwords, webhook protections, upload handling and the one-time download links.
+- Webhook targets are signed and cloud-metadata addresses are blocked.
+
 ## [0.0.5] - 2026-12-03
 
 ### Fixed
@@ -97,6 +134,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.6]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.6
 [0.0.5]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.5
 [0.0.4]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.4
 [0.0.3]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.3

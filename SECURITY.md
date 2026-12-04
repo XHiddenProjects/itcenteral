@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 0.0.x, 0.0.5) | Yes |
+| Latest release (currently 0.0.x, 0.0.6) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
@@ -21,6 +21,17 @@ gh attestation verify <downloaded-file> --repo XHiddenProjects/itcenteral
 ```
 
 Installers are **unsigned** unless the maintainers configure code-signing secrets, so Windows SmartScreen and macOS Gatekeeper may warn. Verify the checksum or attestation before running an unsigned installer. Download only from this repository's Releases page.
+
+## Security features and their limits
+
+- **MFA:** optional TOTP (RFC 6238) with single-use backup codes. A code cannot be replayed, failed attempts are rate limited, and an administrator can reset a user's MFA. Administrators can require MFA for everyone.
+- **API keys:** personal `itc_...` keys act with their owner's role. They are shown once and stored only as hashes. A key cannot manage MFA or create other keys, and revoking a key takes effect immediately.
+- **Documentation passwords:** these are an **access barrier inside ITCenteral, not encryption at rest**. Locked content is withheld from the API, search and exports until unlocked, and unlock tokens are bound to the user who unlocked. Anyone with access to the database file or a backup can read the text. Do not store secrets in documents; use the credential vault.
+- **Plugins:** static plugins (themes, UI scripts) run in the browser with the signed-in user's permissions. Python plugins run inside the server with full server privileges, are **off by default**, and can never be installed from the browser. Only install plugins you have read. See `docs/PLUGINS.md`.
+- **Webhooks:** payloads are signed with an HMAC, and loopback, link-local and cloud-metadata targets are refused.
+- **Deployment uploads:** only administrators can upload (`.msi .exe .pkg .deb .rpm`, size capped by `ITCENTERAL_MAX_UPLOAD_MB`). Files are stored by SHA-256 and the server computes the hash itself. The hash is verified on the target before anything is installed. Unreferenced files are deleted after 24 hours. Windows targets fetch the file from a one-time link bound to the device's IP address, valid for 30 minutes and at most two downloads; Linux and macOS targets receive it over SFTP. Serve ITCenteral over HTTPS when targets download over the network.
+- **Update source:** the update repository is fixed in the application and not user-editable. A token for a private repository can only come from the `ITCENTERAL_UPDATE_TOKEN` environment variable.
+- **Errors and logs:** unexpected errors return a reference ID; stack traces stay in the server log in the data folder and are never sent to the browser.
 
 ## Reporting a vulnerability
 

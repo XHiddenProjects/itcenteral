@@ -107,7 +107,9 @@ def test_connection_test_pins_host_key(client, admin, device_id):
 
 def test_wrong_password_is_reported(client, admin, ssh_server):
     cid = client.post("/api/credentials", headers=admin, json={"name": "badpw", "kind": "ssh_password", "username": USER, "password": "wrong"}).json()["id"]
-    did = client.post("/api/devices", headers=admin, json={"name": "badpw-dev", "address": "127.0.0.1", "port": ssh_server, "os_family": "linux", "credential_id": cid}).json()["id"]
+    resp = client.post("/api/devices", headers=admin, json={"name": "badpw-dev", "address": "localhost", "port": ssh_server, "os_family": "linux", "credential_id": cid})
+    assert resp.status_code == 200, resp.text
+    did = resp.json()["id"]
     r = client.post(f"/api/devices/{did}/test", headers=admin)
     assert r.status_code == 502 and "authentication failed" in r.json()["detail"].lower()
 

@@ -6,17 +6,22 @@ A package carries one definition per OS family, e.g.
    "macos":   {"type": "pkg_url", "url": "https://...", "sha256": "..."}}
 Downloads are executed on the target and verified against the SHA-256 recorded here before running.
 """
+import hashlib
 import json
 import logging
+import os
 import re
+import secrets
 import shlex
+import socket
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import connectors, db
 from .errors import UserError, public_message
-from .config import MAX_WORKERS
+from .config import DATA_DIR, HOST, MAX_WORKERS, PORT, TLS_CERT, TLS_KEY
 
 PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+:@/\-=]{0,127}$")
 URL_RE = re.compile(r"^https://[^\s'\"`$;|&<>]+$")
@@ -25,9 +30,13 @@ ARGS_RE = re.compile(r"^[A-Za-z0-9 /_.=\-:\\\"]{0,200}$")
 
 TYPES = {
     "windows": ["msi", "exe", "choco", "winget", "ps"],
-    "linux": ["pkg", "script"],
+    "linux": ["pkg", "deb", "rpm", "script"],
     "macos": ["pkg_url", "brew", "script"],
 }
+# installers that may come from an uploaded file instead of a URL, and the extension each must have
+FILE_EXT = {"msi": ".msi", "exe": ".exe", "pkg_url": ".pkg", "deb": ".deb", "rpm": ".rpm"}
+UPLOAD_DIR = DATA_DIR / "uploads"
+MAX_UPLOAD = int(os.getenv("ITCENTERAL_MAX_UPLOAD_MB", "512")) * 1024 * 1024
 logger = logging.getLogger("itcenteral.deploy")
 _pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
 
@@ -41,9 +50,24 @@ def validate_defs(defs: dict) -> None:
         t = d.get("type")
         if t not in TYPES[fam]:
             raise UserError(f"{fam}: type must be one of {TYPES[fam]}")
-        if t in ("msi", "exe", "pkg_url"):
+        if t in FILE_EXT and d.get("file"):  # uploaded installer: the hash comes from the stored file, never from the client
+            sha = str(d["file"]).lower()
+            row = db.one("SELECT * FROM package_files WHERE sha256=?", (sha,)) if SHA_RE.match(sha) else None
+            if not row or not file_path(sha).is_file():
+                raise UserError(f"{fam}: the uploaded file is missing. Upload it again.")
+            if not row["name"].lower().endswith(FILE_EXT[t]):
+                raise UserError(f"{fam}: a {t} package needs a {FILE_EXT[t]} file (got {row['name']})")
+            d["file"], d["sha256"], d["filename"] = sha, sha, row["name"]
+            d.pop("url", None)
+            if d.get("args") and not ARGS_RE.match(d["args"]):
+                raise UserError(f"{fam}: installer args contain unsupported characters")
+            if t in ("deb", "rpm") and d.get("name") and not PKG_RE.match(d["name"]):
+                raise UserError(f"{fam}: invalid package name")
+        elif t in ("deb", "rpm"):
+            raise UserError(f"{fam}: {t} packages need an uploaded file")
+        elif t in ("msi", "exe", "pkg_url"):
             if not URL_RE.match(d.get("url", "")):
-                raise UserError(f"{fam}: url must be https and contain no shell metacharacters")
+                raise UserError(f"{fam}: provide an https URL (no shell metacharacters) or upload a file")
             if not SHA_RE.match(d.get("sha256", "")):
                 raise UserError(f"{fam}: sha256 (64 hex chars) is required for downloaded installers")
             if d.get("args") and not ARGS_RE.match(d["args"]):
@@ -56,14 +80,133 @@ def validate_defs(defs: dict) -> None:
                 raise UserError(f"{fam}: script missing or too large")
 
 
-def build_command(fam: str, d: dict, action: str) -> str:
+# ------------------------------------------------------------------ uploaded installers
+def file_path(sha: str):
+    return UPLOAD_DIR / sha.lower()
+
+
+class Uploader:
+    """Streams an upload to disk while hashing it, so large installers never sit in memory.
+    Content-addressed: the same file is stored once. Use write() per chunk, then finish() (or abort())."""
+
+    def __init__(self, name: str):
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in FILE_EXT.values():
+            raise UserError("Unsupported file type. Allowed: " + ", ".join(sorted(FILE_EXT.values())))
+        if not re.match(r"^[\w][\w .+()\-]{0,120}$", name):
+            raise UserError("File name may contain only letters, digits, spaces and . _ + ( ) -")
+        self.name, self.size, self.h = name, 0, hashlib.sha256()
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        self.tmp = UPLOAD_DIR / f".part-{uuid.uuid4().hex}"
+        self.f = open(self.tmp, "wb")
+
+    def write(self, chunk: bytes) -> None:
+        self.size += len(chunk)
+        if self.size > MAX_UPLOAD:
+            raise UserError(f"File is larger than the {MAX_UPLOAD // (1024 * 1024)} MB limit (set ITCENTERAL_MAX_UPLOAD_MB to change it)")
+        self.h.update(chunk)
+        self.f.write(chunk)
+
+    def abort(self) -> None:
+        try:
+            self.f.close()
+        finally:
+            self.tmp.unlink(missing_ok=True)
+
+    def finish(self, actor: str) -> dict:
+        self.f.close()
+        if self.size == 0:
+            self.tmp.unlink(missing_ok=True)
+            raise UserError("The file is empty")
+        sha = self.h.hexdigest()
+        os.replace(self.tmp, file_path(sha))
+        try:
+            os.chmod(file_path(sha), 0o600)
+        except OSError:
+            pass
+        if db.one("SELECT 1 FROM package_files WHERE sha256=?", (sha,)):
+            db.run("UPDATE package_files SET name=?, created=? WHERE sha256=?", (self.name, time.time(), sha))
+        else:
+            db.run("INSERT INTO package_files(sha256,name,size,created,created_by) VALUES(?,?,?,?,?)", (sha, self.name, self.size, time.time(), actor))
+        return {"sha256": sha, "name": self.name, "size": self.size}
+
+
+def gc_files() -> None:
+    """Delete stored files that no package uses (and are not part of a running deployment). Fresh uploads get a day of grace."""
+    used = set()
+    for r in db.q("SELECT defs FROM packages"):
+        try:
+            used |= {v.get("file") for v in json.loads(r["defs"]).values() if isinstance(v, dict) and v.get("file")}
+        except ValueError:
+            continue
+    if db.one("SELECT 1 FROM deployments WHERE status='running'"):
+        return
+    for r in db.q("SELECT sha256, created FROM package_files"):
+        if r["sha256"] not in used and time.time() - (r["created"] or 0) > 86400:
+            try:
+                file_path(r["sha256"]).unlink(missing_ok=True)
+            except OSError:
+                continue
+            db.run("DELETE FROM package_files WHERE sha256=?", (r["sha256"],))
+
+
+# one-time download links so a Windows device can fetch an uploaded installer from this server
+_links: dict[str, dict] = {}
+_links_lock = threading.Lock()
+
+
+def _server_url_for(address: str) -> str:
+    if HOST in ("127.0.0.1", "localhost", "::1"):
+        raise UserError("Uploaded installers reach Windows devices by downloading from this server, but it only listens on 127.0.0.1. "
+                        "Set the listen address to 0.0.0.0 under Settings, then Server (and restart), or use an https URL instead.")
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((address, 9))
+            ip = s.getsockname()[0]
+    except OSError:
+        raise UserError("Could not work out which of this server's addresses the device can reach")
+    return f"{'https' if (TLS_CERT and TLS_KEY) else 'http'}://{ip}:{PORT}"
+
+
+def make_link(sha: str, device: dict) -> str:
+    base = _server_url_for(device["address"])
+    try:
+        ips = {a[4][0] for a in socket.getaddrinfo(device["address"], None)}
+    except OSError:
+        ips = {device["address"]}
+    tok = secrets.token_urlsafe(32)
+    with _links_lock:
+        for k in [k for k, v in _links.items() if v["exp"] < time.time()]:
+            del _links[k]
+        _links[tok] = {"sha": sha, "ips": ips, "exp": time.time() + 1800, "uses": 2}
+    return f"{base}/dl/{tok}"
+
+
+def redeem_link(tok: str, client_ip: str):
+    """Returns (path, filename) if the token is valid, unexpired, unused and requested by the device it was made for."""
+    with _links_lock:
+        v = _links.get(tok)
+        if not v or v["exp"] < time.time() or v["uses"] <= 0:
+            return None
+        if client_ip not in v["ips"]:  # only the device the link was made for may use it
+            return None
+        v["uses"] -= 1
+    row = db.one("SELECT name FROM package_files WHERE sha256=?", (v["sha"],))
+    p = file_path(v["sha"])
+    return (p, row["name"]) if row and p.is_file() else None
+
+
+def build_command(fam: str, d: dict, action: str, remote: str | None = None, link: str | None = None) -> str:
+    """remote = path the file was copied to over SFTP (Linux/macOS); link = one-time download URL (Windows)."""
     t = d["type"]
     if fam == "windows":
         if t in ("msi", "exe"):
             ext = "msi" if t == "msi" else "exe"
             args = d.get("args") or ("/qn /norestart" if t == "msi" else "/S")
-            dl = (f"$f=Join-Path $env:TEMP ('od_'+[guid]::NewGuid().ToString('N')+'.{ext}');"
-                  f"Invoke-WebRequest -UseBasicParsing -Uri '{d['url']}' -OutFile $f;"
+            src = link or d["url"]
+            tls = "[Net.ServicePointManager]::ServerCertificateValidationCallback={$true};" if link and link.startswith("https") else ""
+            dl = (f"$f=Join-Path $env:TEMP ('od_'+[guid]::NewGuid().ToString('N')+'.{ext}');{tls}"
+                  f"Invoke-WebRequest -UseBasicParsing -Uri '{src}' -OutFile $f;"
                   f"if((Get-FileHash $f -Algorithm SHA256).Hash -ne '{d['sha256'].upper()}'){{Remove-Item $f -Force;throw 'SHA256 mismatch - aborting'}};")
             if action == "uninstall":
                 if t != "msi":
@@ -91,11 +234,26 @@ def build_command(fam: str, d: dict, action: str) -> str:
             return (f"if command -v apt-get >/dev/null; then export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; {inst}; "
                     f"elif command -v dnf >/dev/null; then {dnf}; elif command -v zypper >/dev/null; then {zyp}; "
                     f"elif command -v apk >/dev/null; then {apk}; else echo 'No supported package manager'; exit 3; fi")
+        if t in ("deb", "rpm"):
+            q = shlex.quote(remote or "")
+            chk = f"echo '{d['sha256'].lower()}  '{q} | sha256sum -c -"
+            if action == "uninstall":
+                if not d.get("name"):
+                    raise UserError("Uninstalling a .deb/.rpm package needs the package name (set it on the package)")
+                n = shlex.quote(d["name"])
+                return f"rm -f {q}; " + (f"dpkg -r {n}" if t == "deb" else f"rpm -e {n}")
+            inst = (f"if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get install -y {q}; else dpkg -i {q}; fi"
+                    if t == "deb" else
+                    f"if command -v dnf >/dev/null; then dnf install -y {q}; elif command -v zypper >/dev/null; then zypper -n --no-gpg-checks install {q}; else rpm -Uvh {q}; fi")
+            return f"{chk} && {{ {inst}; }}; rc=$?; rm -f {q}; exit $rc"
         return d["script"]
     if fam == "macos":
         if t == "pkg_url":
             if action != "install" and action != "update":
                 raise UserError("Uninstall for pkg packages requires a 'script' definition")
+            if remote:
+                q = shlex.quote(remote)
+                return f"echo '{d['sha256'].lower()}  '{q} | shasum -a 256 -c - && installer -pkg {q} -target /; rc=$?; rm -f {q}; exit $rc"
             return (f"f=$(mktemp /tmp/od_XXXXXX.pkg) && curl -fsSL -o \"$f\" {shlex.quote(d['url'])} && "
                     f"echo '{d['sha256'].lower()}  '\"$f\" | shasum -a 256 -c - && installer -pkg \"$f\" -target /; rc=$?; rm -f \"$f\"; exit $rc")
         if t == "brew":
@@ -113,9 +271,20 @@ def _run_one(dep_id: int, run_id: int, device: dict, defs: dict, action: str) ->
         d = defs.get(device["os_family"])
         if not d:
             raise UserError(f"Package has no definition for {device['os_family']}")
-        cmd = build_command(device["os_family"], d, action)
+        fam, remote, link = device["os_family"], None, None
+        uploaded = bool(d.get("file")) and not (action == "uninstall" and d["type"] in ("deb", "rpm"))
+        if uploaded:
+            if not file_path(d["file"]).is_file():
+                raise UserError("The uploaded installer is no longer on the server. Edit the package and upload it again.")
+            if fam == "windows":
+                link = make_link(d["file"], device)
+            else:
+                remote = f"/tmp/od_{uuid.uuid4().hex[:12]}{FILE_EXT[d['type']]}"
+        cmd = build_command(fam, d, action, remote=remote, link=link)
         c = connectors.connect(device)
         try:
+            if remote:
+                c.put(file_path(d["file"]), remote)
             r = c.run(cmd, timeout=1800, sudo=True)
         finally:
             c.close()

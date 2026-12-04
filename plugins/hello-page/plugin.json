@@ -1,0 +1,9 @@
+{
+  "id": "hello-page",
+  "name": "Hello page (UI example)",
+  "version": "1.0.0",
+  "description": "Adds a sidebar page and reacts to live events. Copy it as a starting point for your own UI extension.",
+  "author": "ITCenteral",
+  "hooks": ["device.discovered", "device.offline"],
+  "ui": { "scripts": ["hello.js"] }
+}

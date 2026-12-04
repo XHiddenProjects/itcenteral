@@ -19,7 +19,7 @@ async function paintTickets() {
   <div class="card">${table([
     { h: '#', f: r => '#' + r.id }, { h: 'Subject', f: r => `<b>${esc(r.title)}</b><div class="muted">${esc(r.category)}${r.requester ? ' · ' + esc(r.requester) : ''}</div>` },
     { h: 'Priority', f: r => badge(r.priority, r.priority === 'urgent' ? 'critical' : r.priority === 'high' ? 'high' : r.priority === 'low' ? 'low' : 'unknown') },
-    { h: 'Status', f: r => badge(r.status.replace('_', ' '), r.status) }, { h: 'Device', f: r => r.device_name ? `<a href="#/device/${r.device_id}">${esc(r.device_name)}</a>` : '—' },
+    { h: 'Status', f: r => badge(r.status.replace('_', ' '), r.status) }, { h: 'Device', f: r => r.device_name ? `<a href="/devices/${r.device_id}">${esc(r.device_name)}</a>` : '—' },
     { h: 'Assignee', f: r => esc(r.assignee || '—') }, { h: 'Updated', f: r => fmt.ago(r.updated) }], rows, { empty: 'No tickets', rowAttr: r => `data-act="hd-open" data-id="${r.id}"` })}</div>`;
 }
 async function paintKb(q = '') {
@@ -28,10 +28,10 @@ async function paintKb(q = '') {
   <div class="card">${table([{ h: 'Title', f: r => `<b>${esc(r.title)}</b>` }, { h: 'Tags', f: r => (r.tags || '').split(',').filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('') }, { h: 'Author', f: r => esc(r.author) }, { h: 'Updated', f: r => fmt.ago(r.updated) }], rows, { empty: 'No articles yet', rowAttr: r => `data-act="kb-open" data-id="${r.id}"` })}</div>`;
   const i = $('#kbq'); if (i && q) { i.focus(); i.setSelectionRange(q.length, q.length); }
 }
-const ticketForm = t => `${field('Subject', 'title', { value: t.title, req: true })}${field('Description', 'body', { type: 'textarea', value: t.body, rows: 5 })}
+const ticketForm = t => `${field('Subject', 'title', { value: t.title, req: true, v: 'min:3,max:200' })}${field('Description', 'body', { type: 'textarea', value: t.body, rows: 5 })}
   <div class="row2">${field('Priority', 'priority', { value: t.priority || 'normal', opts: ['low', 'normal', 'high', 'urgent'] })}${field('Status', 'status', { value: t.status || 'open', opts: ['open', 'in_progress', 'waiting', 'resolved', 'closed'] })}</div>
-  <div class="row2">${field('Category', 'category', { value: t.category || 'general', opts: ['general', 'hardware', 'software', 'network', 'account', 'security', 'access', 'portal'] })}${field('Assignee', 'assignee', { value: t.assignee })}</div>
-  <div class="row2">${field('Requester', 'requester', { value: t.requester })}${field('Device', 'device_id', { value: t.device_id || '', opts: [['', '— none —'], ...HDEVS.map(d => [d.id, d.name])] })}</div>`;
+  <div class="row2">${field('Category', 'category', { value: t.category || 'general', opts: ['general', 'hardware', 'software', 'network', 'account', 'security', 'access', 'portal'] })}${field('Assignee', 'assignee', { value: t.assignee, people: true, v: 'max:80', hint: 'Start typing to pick a user or directory name' })}</div>
+  <div class="row2">${field('Requester', 'requester', { value: t.requester, people: true, v: 'max:120' })}${field('Device', 'device_id', { value: t.device_id || '', opts: [['', '— none —'], ...HDEVS.map(d => [d.id, d.name])] })}</div>`;
 const ticketBody = f => ({ ...f, device_id: f.device_id ? +f.device_id : null });
 Object.assign(OD.acts, {
   'hd-tab': el => { HT = el.dataset.id; paintHelpdesk(); },
@@ -48,11 +48,15 @@ Object.assign(OD.acts, {
   'hd-del': el => OD.confirm('Delete this ticket permanently?', async () => { await api('/tickets/' + el.dataset.id, { method: 'DELETE' }); $$('.overlay').forEach(o => o.remove()); paintTickets(); }, { ok: 'Delete' }),
   'kb-search': el => paintKb(el.value),
   'kb-new': () => kbModal({}),
-  'kb-open': async el => { const a = (await api('/kb')).find(x => x.id === +el.dataset.id); OD.modal({ title: a.title, wide: true, footer: false, body: `<div class="muted" style="margin-bottom:10px">${esc(a.author)} · updated ${fmt.date(a.updated)}</div><div class="pre-wrap">${esc(a.body)}</div>${OD.can('technician') ? `<div class="mt">${btn('Edit', 'kb-edit', { id: a.id, icon: 'edit' })} ${btn('Delete', 'kb-del', { id: a.id, icon: 'trash', cls: 'danger' })}</div>` : ''}` }); },
+  'kb-open': async el => { const a = (await api('/kb')).find(x => x.id === +el.dataset.id); OD.modal({ title: a.title, wide: true, footer: false, body: `<div class="muted" style="margin-bottom:10px">${esc(a.author)} · updated ${fmt.date(a.updated)}</div><div class="md" id="kbview"></div>${OD.can('technician') ? `<div class="mt">${btn('Edit', 'kb-edit', { id: a.id, icon: 'edit' })} ${btn('Delete', 'kb-del', { id: a.id, icon: 'trash', cls: 'danger' })}</div>` : ''}` }); OD.md.show($('#kbview'), a.body); },
   'kb-edit': async el => { const a = (await api('/kb')).find(x => x.id === +el.dataset.id); $$('.overlay').forEach(o => o.remove()); kbModal(a); },
   'kb-del': el => OD.confirm('Delete this article?', async () => { await api('/kb/' + el.dataset.id, { method: 'DELETE' }); $$('.overlay').forEach(o => o.remove()); paintKb(); }, { ok: 'Delete' }),
 });
-function kbModal(a) { OD.modal({ title: a.id ? 'Edit article' : 'New article', wide: true, body: field('Title', 'title', { value: a.title, req: true }) + field('Tags', 'tags', { value: a.tags, hint: 'comma separated' }) + field('Content', 'body', { type: 'textarea', value: a.body, rows: 14 }), onOk: async el => { await api(a.id ? '/kb/' + a.id : '/kb', { method: a.id ? 'PUT' : 'POST', body: OD.formData(el) }); paintKb(); } }); }
+function kbModal(a) {
+  let ed; const m = OD.modal({ title: a.id ? 'Edit article' : 'New article', wide: true, body: field('Title', 'title', { value: a.title, req: true, v: 'max:200' }) + field('Tags', 'tags', { value: a.tags, hint: 'comma separated' }) + '<div id="kbed"></div><p class="hint">Markdown with live preview. Diagrams: insert a Mermaid block from the toolbar.</p>',
+    onOk: async el => { const f = OD.formData(el); await api(a.id ? '/kb/' + a.id : '/kb', { method: a.id ? 'PUT' : 'POST', body: { title: f.title, tags: f.tags, body: ed.get() } }); paintKb(); } });
+  ed = OD.md.editor($('#kbed', m.el), { value: a.body || '' });
+}
 
 /* =========================================================== Deployment */
 let DT = 'packages', PKGS = [];
@@ -61,9 +65,9 @@ async function paintDeploy(el = $('#view')) {
   el.innerHTML = tabs([['packages', 'Packages'], ['history', 'Deployments']], DT, 'dp-tab') + '<div id="dp-pane"></div>';
   if (DT === 'packages') {
     PKGS = await api('/packages');
-    $('#dp-pane').innerHTML = `<div class="toolbar"><span class="muted">Installers are downloaded by the target and verified against the SHA-256 you provide before running.</span><span class="grow"></span>${OD.can('admin') ? btn('New package', 'pk-new', { icon: 'plus', cls: 'primary' }) : ''}</div><div class="card">${table([
+    $('#dp-pane').innerHTML = `<div class="toolbar"><span class="muted">Installers come from an https URL or a file you upload here. Every installer is verified by SHA-256 on the device before it runs.</span><span class="grow"></span>${OD.can('admin') ? btn('New package', 'pk-new', { icon: 'plus', cls: 'primary' }) : ''}</div><div class="card">${table([
       { h: 'Package', f: r => `<b>${esc(r.name)}</b> <span class="muted">${esc(r.version)}</span><div class="muted">${esc(r.description)}</div>` },
-      { h: 'Platforms', f: r => Object.entries(r.defs).map(([o, d]) => `<span class="tag">${osName(o)} · ${esc(d.type)}</span>`).join('') },
+      { h: 'Platforms', f: r => Object.entries(r.defs).map(([o, d]) => `<span class="tag">${osName(o)} · ${esc(d.type)}${d.file ? ' · ' + icon('upload') + esc(d.filename) : ''}</span>`).join('') },
       { h: '', cls: 'right nowrap', f: r => OD.can('admin') ? btn('Deploy', 'pk-deploy', { id: r.id, icon: 'play', cls: 'sm primary' }) + ' ' + btn('', 'pk-edit', { id: r.id, icon: 'edit', cls: 'sm', extra: 'aria-label="Edit"' }) + ' ' + btn('', 'pk-del', { id: r.id, icon: 'trash', cls: 'sm danger', extra: 'aria-label="Delete"' }) : '' }], PKGS, { empty: 'No packages defined yet.' })}</div>`;
   } else {
     const rows = await api('/deployments');
@@ -71,22 +75,61 @@ async function paintDeploy(el = $('#view')) {
       { h: 'Results', f: r => Object.entries(r.counts).map(([k, v]) => badge(`${v} ${k}`, k)).join(' ') }, { h: 'By', f: r => esc(r.created_by) }, { h: 'When', f: r => fmt.ago(r.created) }], rows, { empty: 'No deployments yet', rowAttr: r => `data-act="dp-view" data-id="${r.id}"` })}</div>`;
   }
 }
-const PKG_TYPES = { windows: [['', '— not supported —'], ['msi', 'MSI installer (URL + SHA-256)'], ['exe', 'EXE installer (URL + SHA-256)'], ['choco', 'Chocolatey package'], ['winget', 'winget package'], ['ps', 'PowerShell script']], linux: [['', '— not supported —'], ['pkg', 'OS package (apt/dnf/zypper/apk)'], ['script', 'Shell script']], macos: [['', '— not supported —'], ['pkg_url', 'PKG installer (URL + SHA-256)'], ['brew', 'Homebrew formula'], ['script', 'Shell script']] };
-const pkgBlock = (os, d = {}) => `<fieldset style="border:1px solid var(--border);border-radius:8px;margin-bottom:12px;padding:12px" data-os="${os}"><legend><b>${osName(os)}</b></legend>
+const PKG_TYPES = { windows: [['', '— not supported —'], ['msi', 'MSI installer (URL or uploaded file)'], ['exe', 'EXE installer (URL or uploaded file)'], ['choco', 'Chocolatey package'], ['winget', 'winget package'], ['ps', 'PowerShell script']], linux: [['', '— not supported —'], ['pkg', 'OS package (apt/dnf/zypper/apk)'], ['deb', '.deb package (uploaded file)'], ['rpm', '.rpm package (uploaded file)'], ['script', 'Shell script']], macos: [['', '— not supported —'], ['pkg_url', 'PKG installer (URL or uploaded file)'], ['brew', 'Homebrew formula'], ['script', 'Shell script']] };
+const FILE_TYPES = { msi: '.msi', exe: '.exe', pkg_url: '.pkg', deb: '.deb', rpm: '.rpm' };
+const sizeText = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+const pkgBlock = (os, d = {}) => {
+  const hasFile = !!d.file, src = hasFile || ['deb', 'rpm'].includes(d.type) ? 'upload' : 'url';
+  return `<fieldset style="border:1px solid var(--border);border-radius:8px;margin-bottom:12px;padding:12px" data-os="${os}"><legend><b>${osName(os)}</b></legend>
   ${field('Method', `${os}.type`, { value: d.type || '', opts: PKG_TYPES[os] })}
-  <div data-show="msi,exe,pkg_url">${field('Installer URL (https)', `${os}.url`, { value: d.url })}${field('SHA-256', `${os}.sha256`, { value: d.sha256 })}${field('Silent arguments (optional)', `${os}.args`, { value: d.args })}</div>
+  <div data-show="msi,exe,pkg_url,deb,rpm">
+    <div data-hide="deb,rpm">${field('Installer source', `${os}.src`, { value: src, opts: [['url', 'Download from an https URL'], ['upload', 'Upload a file to ITCenteral']] })}</div>
+    <div data-src="url">${field('Installer URL (https)', `${os}.url`, { value: d.url, v: 'https' })}${field('SHA-256', `${os}.sha256`, { value: d.file ? '' : d.sha256, v: 'sha256', hint: 'Verified on the device before anything runs.' })}</div>
+    <div data-src="upload"><label class="f"><span>Installer file</span><input type="file" data-up="${os}" accept=""><progress max="100" value="0" style="width:100%;display:none"></progress></label>
+      <div class="hint" data-upinfo="${os}">${hasFile ? `Current file: <b>${esc(d.filename)}</b> (SHA-256 ${esc(d.file.slice(0, 12))}…). Choose a new file to replace it.` : 'The file is stored on this server, hashed, and verified on the device before it runs.'}</div>
+      <input type="hidden" name="${os}.file" value="${esc(d.file || '')}"><div class="hint">${os === 'windows' ? 'Windows devices download it from this server through a one-time link, so the server must be reachable from the device (listen address 0.0.0.0).' : 'Copied to the device over SFTP, then verified and installed.'}</div></div>
+    ${field('Silent arguments (optional)', `${os}.args`, { value: d.args, v: 'args' })}
+  </div>
+  <div data-show="deb,rpm">${field('Package name (needed to uninstall)', `${os}.pname`, { value: d.type === 'deb' || d.type === 'rpm' ? d.name : '', ph: 'e.g. htop' })}</div>
   <div data-show="pkg,choco,winget,brew">${field('Package name / ID', `${os}.name`, { value: d.name })}</div>
   <div data-show="ps,script">${field('Script (runs on install/update/uninstall)', `${os}.script`, { type: 'textarea', value: d.script, rows: 4 })}</div></fieldset>`;
-function syncPkg(root) { $$('fieldset[data-os]', root).forEach(fs => { const t = $('select', fs).value; $$('[data-show]', fs).forEach(d => d.style.display = d.dataset.show.split(',').includes(t) ? '' : 'none'); }); }
+};
+function syncPkg(root) {
+  $$('fieldset[data-os]', root).forEach(fs => {
+    const t = $('select', fs).value, srcSel = $('[name$=".src"]', fs), src = ['deb', 'rpm'].includes(t) ? 'upload' : (srcSel ? srcSel.value : 'url');
+    $$('[data-show]', fs).forEach(d => d.style.display = d.dataset.show.split(',').includes(t) ? '' : 'none');
+    $$('[data-hide]', fs).forEach(d => d.style.display = d.dataset.hide.split(',').includes(t) ? 'none' : '');
+    $$('[data-src]', fs).forEach(d => { const on = d.dataset.src === src && t in FILE_TYPES; d.style.display = on ? '' : 'none'; $$('[data-v]', d).forEach(i => { i.disabled = !on; }); });
+    const fi = $('input[type=file]', fs); if (fi) fi.accept = FILE_TYPES[t] || '';
+  });
+}
 function pkgModal(p) {
-  const m = OD.modal({ title: p ? 'Edit package' : 'New package', wide: true, body: `<div class="row2">${field('Name', 'name', { value: p?.name, req: true })}${field('Version label', 'version', { value: p?.version })}</div>${field('Description', 'description', { value: p?.description })}${['windows', 'linux', 'macos'].map(o => pkgBlock(o, p?.defs?.[o])).join('')}`,
+  let busy = 0;
+  const m = OD.modal({ title: p ? 'Edit package' : 'New package', wide: true, body: `<div class="row2">${field('Name', 'name', { value: p?.name, req: true, v: 'max:80' })}${field('Version label', 'version', { value: p?.version, v: 'max:40' })}</div>${field('Description', 'description', { value: p?.description })}${['windows', 'linux', 'macos'].map(o => pkgBlock(o, p?.defs?.[o])).join('')}`,
     onOk: async el => {
+      if (busy) throw new Error('Wait for the file upload to finish');
       const f = OD.formData(el), defs = {};
-      for (const os of ['windows', 'linux', 'macos']) { const t = f[`${os}.type`]; if (!t) continue; const g = k => (f[`${os}.${k}`] || '').trim();
-        defs[os] = ['msi', 'exe', 'pkg_url'].includes(t) ? { type: t, url: g('url'), sha256: g('sha256'), args: g('args') } : ['ps', 'script'].includes(t) ? { type: t, script: f[`${os}.script`] } : { type: t, name: g('name') }; }
+      for (const os of ['windows', 'linux', 'macos']) {
+        const t = f[`${os}.type`]; if (!t) continue; const g = k => (f[`${os}.${k}`] || '').trim();
+        if (t in FILE_TYPES) {
+          const up = ['deb', 'rpm'].includes(t) || g('src') === 'upload';
+          if (up) { if (!g('file')) throw new Error(`${osName(os)}: choose an installer file to upload`); defs[os] = { type: t, file: g('file'), args: g('args'), ...(g('pname') ? { name: g('pname') } : {}) }; }
+          else { if (!g('url')) throw new Error(`${osName(os)}: enter the installer URL or switch to uploading a file`); defs[os] = { type: t, url: g('url'), sha256: g('sha256'), args: g('args') }; }
+        } else defs[os] = ['ps', 'script'].includes(t) ? { type: t, script: f[`${os}.script`] } : { type: t, name: g('name') };
+      }
+      if (!Object.keys(defs).length) throw new Error('Choose a method for at least one operating system');
       await api(p ? '/packages/' + p.id : '/packages', { method: p ? 'PUT' : 'POST', body: { name: f.name, version: f.version, description: f.description, defs } }); paintDeploy();
     } });
-  syncPkg(m.el); m.el.addEventListener('change', e => { if (e.target.tagName === 'SELECT') syncPkg(m.el); });
+  syncPkg(m.el);
+  m.el.addEventListener('change', async e => {
+    if (e.target.tagName === 'SELECT') syncPkg(m.el);
+    const fi = e.target.closest('input[type=file][data-up]'); if (!fi || !fi.files[0]) return;
+    const os = fi.dataset.up, file = fi.files[0], bar = $('progress', fi.parentElement), info = $(`[data-upinfo=${os}]`, m.el), hid = $(`[name="${os}.file"]`, m.el);
+    bar.style.display = ''; bar.value = 0; busy++; info.textContent = `Uploading ${file.name}…`;
+    try { const r = await OD.upload(file, pct => { bar.value = pct; }); hid.value = r.sha256; info.innerHTML = `Uploaded <b>${esc(r.name)}</b> (${sizeText(r.size)}, SHA-256 ${esc(r.sha256.slice(0, 12))}…).`; }
+    catch (err) { hid.value = ''; info.innerHTML = `<span class="field-err">${esc(err.message)}</span>`; fi.value = ''; }
+    finally { busy--; bar.style.display = 'none'; }
+  });
 }
 async function viewDeployment(id) {
   const m = OD.modal({ title: 'Deployment #' + id, wide: true, footer: false, body: '<div id="dpv"></div>' });
@@ -107,28 +150,32 @@ Object.assign(OD.acts, {
   'pk-deploy': async el => {
     const p = PKGS.find(x => x.id === +el.dataset.id), devs = await api('/devices');
     const m = OD.modal({ title: `Deploy ${p.name}`, wide: true, ok: 'Start deployment', danger: false,
-      body: `${field('Action', 'action', { opts: [['install', 'Install'], ['update', 'Update / upgrade'], ['uninstall', 'Uninstall']] })}<div class="toolbar"><label class="chk" style="margin:0"><input type="checkbox" id="dall"> Select all supported</label><span class="muted">Only devices with a matching platform definition can be selected.</span></div>
-      <div class="card"><div class="tw" style="max-height:300px">${table([{ h: '', f: r => `<input type="checkbox" class="dsel" data-id="${r.id}" ${p.defs[r.os_family] ? '' : 'disabled'}>` }, { h: 'Device', f: r => esc(r.name) }, { h: 'OS', f: r => osName(r.os_family) }, { h: 'Tags', f: r => esc(r.tags) }, { h: 'Method', f: r => p.defs[r.os_family] ? esc(p.defs[r.os_family].type) : '<span class="muted">unsupported</span>' }], devs)}</div></div>`,
+      body: `${field('Action', 'action', { opts: [['install', 'Install'], ['update', 'Update / upgrade'], ['uninstall', 'Uninstall']] })}<div class="toolbar"><label class="chk" style="margin:0"><input type="checkbox" id="dall" data-all="dsel"> Select all supported</label><span class="muted">Only devices with a matching platform definition can be selected.</span></div>
+      <div class="card"><div class="tw" style="max-height:300px">${table([{ h: '', f: r => `<input type="checkbox" class="dsel" data-item="dsel" data-id="${r.id}" ${p.defs[r.os_family] ? '' : 'disabled'}>` }, { h: 'Device', f: r => esc(r.name) }, { h: 'OS', f: r => osName(r.os_family) }, { h: 'Tags', f: r => esc(r.tags) }, { h: 'Method', f: r => p.defs[r.os_family] ? esc(p.defs[r.os_family].type) : '<span class="muted">unsupported</span>' }], devs)}</div></div>`,
       onOk: async el => { const ids = $$('.dsel:checked', el).map(c => +c.dataset.id); if (!ids.length) throw new Error('Select at least one device');
         const r = await api('/deployments', { method: 'POST', body: { package_id: p.id, action: OD.formData(el).action, device_ids: ids } }); setTimeout(() => viewDeployment(r.id), 50); } });
-    $('#dall', m.el).addEventListener('change', e => $$('.dsel:not(:disabled)', m.el).forEach(c => c.checked = e.target.checked));
+    OD.syncMaster(m.el);
   },
 });
 
 /* =========================================================== Network */
 let NT = 'discovery', NCREDS = [];
-OD.routes.network = { title: 'Network', crumb: 'Infrastructure', async render(el) { await paintNetwork(el); } };
+OD.routes.network = { title: 'Network', crumb: 'Infrastructure', live: true, async render(el) { await paintNetwork(el); }, async live() { if (NT === 'discovery' || NT === 'map') await paintNetwork(); } };
 async function paintNetwork(el = $('#view')) {
-  el.innerHTML = tabs([['discovery', 'Discovery'], ['monitors', 'Monitors'], ['tls', 'TLS certificates']], NT, 'nw-tab') + '<div id="nw-pane"></div>';
+  el.innerHTML = tabs([['discovery', 'Discovery'], ['map', 'Map'], ['monitors', 'Monitors'], ['tls', 'TLS certificates']], NT, 'nw-tab') + '<div id="nw-pane"></div>';
   const p = $('#nw-pane');
   if (NT === 'discovery') {
     const rows = await api('/network/assets'); NCREDS = await api('/credentials').catch(() => []);
-    p.innerHTML = `<div class="toolbar"><input id="cidr" placeholder="192.168.1.0/24" style="min-width:220px" aria-label="CIDR range">${OD.can('technician') ? btn('Discover hosts', 'nw-discover', { icon: 'play', cls: 'primary' }) : ''}<span class="muted">Agentless TCP probe of common management ports; private ranges only.</span></div>
-    <div class="card">${table([{ h: 'Address', f: r => `<b class="mono">${esc(r.address)}</b>` }, { h: 'Hostname', f: r => esc(r.hostname || '—') }, { h: 'MAC', f: r => `<span class="mono">${esc(r.mac || '—')}</span>` }, { h: 'OS guess', f: r => esc(r.os_guess) },
+    p.innerHTML = `<div class="toolbar"><input id="cidr" placeholder="192.168.1.0/24" style="min-width:220px" aria-label="CIDR range" data-v="cidr">${OD.can('technician') ? btn('Discover hosts', 'nw-discover', { icon: 'play', cls: 'primary' }) : ''}<span class="muted">Agentless TCP probe of common management ports; private ranges only. Turn on live discovery in Settings to add hosts automatically.</span></div>
+    <div class="card">${table([{ h: 'Address', f: r => `<b class="mono">${esc(r.address)}</b>` }, { h: 'Name', f: r => esc(r.hostname || '—') }, { h: 'MAC', f: r => `<span class="mono">${esc(r.mac || '—')}</span>` }, { h: 'OS guess', f: r => esc(r.os_guess) },
       { h: 'Open ports', f: r => r.ports.map(x => `<span class="tag mono">${x}</span>`).join('') }, { h: 'SNMP', f: r => r.snmp.sysName ? `${esc(r.snmp.sysName)}<div class="muted">${esc((r.snmp.sysDescr || '').slice(0, 70))}</div>` : '—' },
-      { h: 'Managed', f: r => r.device_id ? `<a href="#/device/${r.device_id}">${esc(r.device_name)}</a>` : badge('unmanaged', 'unknown') },
+      { h: 'Managed', f: r => r.device_id ? `<a href="/devices/${r.device_id}">${esc(r.device_name)}</a>` : badge('unmanaged', 'unknown') },
       { h: '', cls: 'right nowrap', f: r => OD.can('technician') ? btn('SNMP', 'nw-snmp', { id: r.id, cls: 'sm' }) + (r.device_id ? '' : ' ' + btn('Manage', 'nw-adopt', { id: r.id, cls: 'sm primary' })) + ' ' + btn('', 'nw-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Remove"' }) : '' }], rows, { empty: 'No hosts discovered yet.' })}</div>`;
     p._rows = rows;
+  } else if (NT === 'map') {
+    const t = await api('/network/topology');
+    p.innerHTML = card('Network map', OD.viz.topology(t.nodes)) + (t.monitors.length ? `<div class="mt">${card('Monitors', t.monitors.map(m => `<span class="gap" style="display:inline-flex;margin:0 14px 6px 0">${badge(m.status)} ${esc(m.name)}</span>`).join(''))}</div>` : '');
+    $$('.topo .node', p).forEach(n => { const go = () => n.dataset.dev ? OD.go('/devices/' + n.dataset.dev) : (NT = 'discovery', paintNetwork()); n.addEventListener('click', go); n.addEventListener('keydown', e => { if (e.key === 'Enter') go(); }); });
   } else if (NT === 'monitors') {
     const rows = await api('/network/monitors');
     p.innerHTML = `<div class="toolbar"><span class="grow"></span>${OD.can('technician') ? btn('Add monitor', 'mon-new', { icon: 'plus', cls: 'primary' }) : ''}</div><div class="card">${table([{ h: 'Name', f: r => `<b>${esc(r.name)}</b>` }, { h: 'Type', f: r => badge(r.kind, 'unknown') }, { h: 'Target', f: r => `<span class="mono">${esc(r.target)}${r.port ? ':' + r.port : ''}</span>` }, { h: 'Status', f: r => badge(r.status) },
@@ -139,15 +186,15 @@ async function paintNetwork(el = $('#view')) {
 }
 Object.assign(OD.acts, {
   'nw-tab': el => { NT = el.dataset.id; paintNetwork(); },
-  'nw-discover': async () => { const c = $('#cidr').value.trim(); if (!c) return OD.toast('Enter a CIDR range', 'err'); const t = await api('/network/discover', { method: 'POST', body: { cidr: c } }); await OD.watchTask(t.task_id, 'Discovering ' + c); paintNetwork(); },
-  'nw-del': async el => { await api('/network/assets/' + el.dataset.id, { method: 'DELETE' }); paintNetwork(); },
+  'nw-discover': async () => { const c = $('#cidr').value.trim(); if (!c) return OD.toast('Enter a CIDR range', 'err'); if (!OD.validate($('#nw-pane'))) return; const t = await api('/network/discover', { method: 'POST', body: { cidr: c } }); await OD.watchTask(t.task_id, 'Discovering ' + c); paintNetwork(); },
+  'nw-del': el => OD.confirm('Remove this host from the discovery list? (Managed devices must be deleted from Devices first.)', async () => { await api('/network/assets/' + el.dataset.id, { method: 'DELETE' }); paintNetwork(); }, { ok: 'Remove' }),
   'nw-snmp': el => OD.modal({ title: 'SNMP v1/v2c query', ok: 'Query', body: field('Community string', 'community', { value: 'public' }) + '<p class="hint">SNMPv3 is not supported. Community strings are sent in clear text on UDP/161.</p>', onOk: async m => { const r = await api(`/network/assets/${el.dataset.id}/snmp`, { method: 'POST', body: OD.formData(m) }); OD.toast('sysName: ' + (r.sysName || '(empty)'), 'ok'); paintNetwork(); } }),
   'nw-adopt': el => {
     const a = $('#nw-pane')._rows.find(x => x.id === +el.dataset.id), guess = /windows/i.test(a.os_guess) ? 'windows' : /macos/i.test(a.os_guess) ? 'macos' : 'linux';
     OD.modal({ title: 'Start managing ' + a.address, ok: 'Add to devices', body: field('Name', 'name', { value: a.hostname || a.address }) + field('Operating system', 'os_family', { value: guess, opts: [['windows', 'Windows'], ['linux', 'Linux'], ['macos', 'macOS']] }) + field('Credential', 'credential_id', { opts: NCREDS.map(c => [c.id, c.name]) }),
-      onOk: async m => { const f = OD.formData(m); if (!f.credential_id) throw new Error('Create a credential first (Settings → Credentials)'); const r = await api(`/network/assets/${a.id}/adopt`, { method: 'POST', body: { name: f.name, os_family: f.os_family, credential_id: +f.credential_id } }); OD.go('#/device/' + r.device_id); } });
+      onOk: async m => { const f = OD.formData(m); if (!f.credential_id) throw new Error('Create a credential first (Settings → Credentials)'); const r = await api(`/network/assets/${a.id}/adopt`, { method: 'POST', body: { name: f.name, os_family: f.os_family, credential_id: +f.credential_id } }); OD.go('/devices/' + r.device_id); } });
   },
-  'mon-new': () => OD.modal({ title: 'Add monitor', ok: 'Add', body: field('Name', 'name', { req: true }) + `<div class="row2">${field('Type', 'kind', { opts: [['ping', 'Ping (ICMP)'], ['tcp', 'TCP port'], ['http', 'HTTP(S) URL'], ['tls', 'TLS certificate expiry']] })}${field('Interval (seconds)', 'interval_s', { value: 300, type: 'number' })}</div>` + field('Target', 'target', { ph: 'host, or https://url for HTTP', req: true }) + field('Port (tcp/tls)', 'port', { type: 'number' }),
+  'mon-new': () => OD.modal({ title: 'Add monitor', ok: 'Add', body: field('Name', 'name', { req: true, v: 'max:80' }) + `<div class="row2">${field('Type', 'kind', { opts: [['ping', 'Ping (ICMP)'], ['tcp', 'TCP port'], ['http', 'HTTP(S) URL'], ['tls', 'TLS certificate expiry']] })}${field('Interval (seconds)', 'interval_s', { value: 300, type: 'number', v: 'range:30-86400' })}</div>` + field('Target', 'target', { ph: 'host, or https://url for HTTP', req: true, v: 'max:253' }) + field('Port (tcp/tls)', 'port', { type: 'number', v: 'port' }),
     onOk: async m => { const f = OD.formData(m); await api('/network/monitors', { method: 'POST', body: { ...f, interval_s: +f.interval_s, port: f.port ? +f.port : null } }); paintNetwork(); } }),
   'mon-del': async el => { await api('/network/monitors/' + el.dataset.id, { method: 'DELETE' }); paintNetwork(); },
   'tls-run': async el => {
@@ -167,7 +214,7 @@ OD.routes.ad = { title: 'Active Directory', crumb: 'Identity', async render(el) 
   if (!ADC.server) { el.innerHTML = `<div class="banner">${icon('users')} Active Directory is not configured yet.</div>` + (OD.can('admin') ? adConfigCard() : '<p class="muted">Ask an administrator to configure the directory connection.</p>'); return; }
   await paintAD(el);
 } };
-const adConfigCard = () => card('Directory connection', `<div class="row2">${field('Domain controller (DNS name)', 'server', { value: ADC.server, ph: 'dc01.corp.example.com' })}${field('Port', 'port', { type: 'number', value: ADC.port || '' })}</div>
+const adConfigCard = () => card('Directory connection', `<div class="banner">${icon('search')}<div>Let ITCenteral detect the domain from this computer and your domain-joined Windows devices. <button class="btn sm" data-act="ad-detect" style="margin-left:8px">Detect automatically</button></div></div><div id="ad-sugg"></div><div class="row2">${field('Domain controller (DNS name)', 'server', { value: ADC.server, ph: 'dc01.corp.example.com' })}${field('Port', 'port', { type: 'number', value: ADC.port || '' })}</div>
   <div class="row2">${field('Base DN', 'base_dn', { value: ADC.base_dn, ph: 'DC=corp,DC=example,DC=com' })}${field('Bind account', 'bind_user', { value: ADC.bind_user, ph: 'svc-itcenteral@corp.example.com' })}</div>
   ${field('Bind password', 'bind_password', { type: 'password', ph: ADC.has_password ? '•••••••• (unchanged)' : '' })}${field('Use LDAPS (required for password resets)', 'use_ssl', { type: 'checkbox', value: ADC.use_ssl !== false })}${field('Verify the DC certificate', 'verify_tls', { type: 'checkbox', value: ADC.verify_tls !== false })}
   <div id="adcfg">${btn('Save', 'ad-save', { cls: 'primary' })} ${btn('Save & test', 'ad-test', { icon: 'check' })}</div><p class="hint">Use a dedicated least-privilege service account; delegate only unlock/reset/enable rights you need.</p>`);
@@ -211,6 +258,17 @@ async function adAudit(p) {
 const adAct = (sam, action, extra = {}) => api(`/ad/users/${encodeURIComponent(sam)}/action`, { method: 'POST', body: { action, ...extra } }).then(r => { OD.toast(r.message, 'ok'); adUsers($('#adq')?.value || ''); });
 Object.assign(OD.acts, {
   'ad-tab': el => { AT = el.dataset.id; paintAD(); }, 'ad-search': () => adUsers($('#adq').value), 'ad-gsearch': () => adGroups($('#adq').value), 'ad-csearch': () => adComps($('#adq').value),
+  'ad-detect': async el => {
+    el.disabled = true; const box = $('#ad-sugg'); box.innerHTML = '<span class="spin"></span> Looking…';
+    try {
+      const r = await api('/ad/autodetect'), sg = r.suggestions;
+      box.innerHTML = sg.length ? sg.map((x, i) => `<div class="cmt"><div class="gap wrap"><b>${esc(x.domain)}</b>${x.reachable ? badge('DC reachable', 'ok') : badge('not reachable from here', 'unknown')}${x.use_ssl ? badge('LDAPS', 'ok') : ''}<span class="grow"></span><button class="btn sm primary" data-act="ad-use" data-id="${i}">Use these settings</button></div>
+        <small>${esc(x.server || 'no domain controller found')} · base DN ${esc(x.base_dn)} · found via ${esc((x.sources || []).join(', '))}${x.joined_devices ? ` · ${x.joined_devices} domain-joined device(s)` : ''}</small></div>`).join('') : '<div class="banner warn">' + icon('alert') + '<div>No domain was detected. Enter the settings manually below.</div></div>';
+      box._sg = sg;
+    } finally { el.disabled = false; }
+  },
+  'ad-use': el => { const x = $('#ad-sugg')._sg[+el.dataset.id], v = $('#view'); const set = (n, val) => { const i = $(`[name=${n}]`, v); if (i && val != null) i.value = val; };
+    set('server', x.server); set('port', x.port); set('base_dn', x.base_dn); const ssl = $('[name=use_ssl]', v); if (ssl) ssl.checked = !!x.use_ssl; OD.toast('Filled in — add the bind account and password, then Save & test', 'ok'); },
   'ad-save': async () => { const f = OD.formData($('#view')); await api('/ad/config', { method: 'PUT', body: { ...f, port: f.port ? +f.port : null } }); OD.toast('Saved', 'ok'); OD.render(); },
   'ad-test': async () => { await OD.acts['ad-save'](); const r = await api('/ad/test', { method: 'POST' }); OD.toast(`Connected to ${r.domain || 'directory'} (${r.tls ? 'encrypted' : 'NOT encrypted'})`, r.tls ? 'ok' : 'err'); },
   'ad-runaudit': async () => { const t = await api('/ad/audit', { method: 'POST' }); await OD.watchTask(t.task_id, 'AD security audit'); paintAD(); },
@@ -242,61 +300,4 @@ Object.assign(OD.acts, {
   },
 });
 
-/* =========================================================== Settings */
-let ST = 'credentials';
-OD.routes.settings = { title: 'Settings', crumb: 'Administration', async render(el, [tab]) {
-  if (tab) ST = tab;
-  const items = [['credentials', 'Credentials'], ...(OD.can('admin') ? [['users', 'Users'], ['updates', 'Updates'], ['audit', 'Audit log']] : []), ['account', 'My account']];
-  if (!items.find(([k]) => k === ST)) ST = 'account';
-  el.innerHTML = tabs(items, ST, 'st-tab') + '<div id="st-pane"></div>';
-  const p = $('#st-pane');
-  if (ST === 'credentials') {
-    if (!OD.can('technician')) throw new Error('Technician role required');
-    const rows = await api('/credentials');
-    p.innerHTML = `<div class="toolbar"><span class="muted">Secrets are encrypted at rest (Fernet) and never sent back to the browser.</span><span class="grow"></span>${OD.can('admin') ? btn('Add credential', 'cr-new', { icon: 'plus', cls: 'primary' }) : ''}</div><div class="card">${table([{ h: 'Name', f: r => `<b>${esc(r.name)}</b>` }, { h: 'Type', f: r => badge(r.kind, 'unknown') }, { h: 'Username', f: r => `<span class="mono">${esc(r.username)}</span>` }, { h: 'Devices', f: r => r.devices }, { h: '', cls: 'right', f: r => OD.can('admin') ? btn('', 'cr-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '' }], rows, { empty: 'No credentials yet. Add one before adding devices.' })}</div>`;
-  } else if (ST === 'users') {
-    const rows = await api('/users');
-    p.innerHTML = `<div class="toolbar"><span class="grow"></span>${btn('Add user', 'us-new', { icon: 'plus', cls: 'primary' })}</div><div class="card">${table([{ h: 'User', f: r => `<b>${esc(r.username)}</b><div class="muted">${esc(r.email || '')}</div>` }, { h: 'Role', f: r => badge(r.role, r.role === 'admin' ? 'high' : 'unknown') }, { h: 'State', f: r => r.disabled ? badge('disabled', 'fail') : badge('active', 'ok') }, { h: 'Last login', f: r => fmt.ago(r.last_login) }, { h: '', cls: 'right nowrap', f: r => btn('Edit', 'us-edit', { id: r.id, cls: 'sm' }) + (r.username !== OD.me.username ? ' ' + btn('', 'us-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '') }], rows)}</div>`;
-    p._rows = rows;
-  } else if (ST === 'updates') {
-    const s = await api('/settings');
-    p.innerHTML = `<div class="grid g2">${card('Update source', `<dl class="kv"><dt>Installed</dt><dd><b>v${esc(s.version)}</b></dd><dt>Install type</dt><dd>${esc(s.mode)}</dd></dl><div class="mt">${field('GitHub repository (owner/name)', 'repo', { value: s.update_repo, ph: 'XHiddenProjects/itcenteral' })}${field('Access token (private repos only)', 'token', { type: 'password', ph: s.has_token ? '•••••• (unchanged)' : 'optional' })}${btn('Save', 'up-save', { cls: 'primary' })} ${btn('Check for updates', 'up-check', { icon: 'refresh' })}</div>`)}
-      ${card('Release', '<div id="up-out" class="muted">Click “Check for updates”.</div>')}</div>
-      ${card('Self-service portal', `<p>Allow anyone who can reach this server to submit helpdesk tickets (rate limited, no login). Disabled by default.</p><label class="chk"><input type="checkbox" data-change="portal-toggle" ${s.portal_enabled ? 'checked' : ''}> Enable public ticket submission at <code>/portal.html</code></label>`)}`;
-  } else if (ST === 'audit') {
-    const rows = await api('/audit?limit=400');
-    p.innerHTML = `<div class="card">${table([{ h: 'Time', cls: 'nowrap', f: r => fmt.date(r.ts) }, { h: 'Actor', f: r => esc(r.actor) }, { h: 'Action', f: r => `<span class="mono">${esc(r.action)}</span>` }, { h: 'Target', f: r => esc(r.target) }, { h: 'Detail', f: r => `<span class="muted">${esc((r.detail || '').slice(0, 140))}</span>` }, { h: 'IP', f: r => `<span class="mono">${esc(r.ip)}</span>` }], rows)}</div>`;
-  } else {
-    p.innerHTML = card('Change password', field('Current password', 'current', { type: 'password' }) + field('New password', 'new', { type: 'password', hint: 'At least 12 characters' }) + btn('Update password', 'acct-pw', { cls: 'primary' }), {});
-  }
-} };
-const credForm = kind => ({ ssh_password: field('Password', 'password', { type: 'password' }) + field('sudo password (if different)', 'sudo_password', { type: 'password' }),
-  ssh_key: field('Private key (PEM/OpenSSH)', 'private_key', { type: 'textarea', rows: 6 }) + field('Key passphrase', 'passphrase', { type: 'password' }) + field('sudo password (if required)', 'sudo_password', { type: 'password' }),
-  winrm: field('Password', 'password', { type: 'password' }) + field('Authentication', 'transport', { opts: [['ntlm', 'NTLM'], ['kerberos', 'Kerberos (needs krb5)'], ['credssp', 'CredSSP'], ['basic', 'Basic (HTTPS only)']] }) }[kind]);
-Object.assign(OD.acts, {
-  'st-tab': el => { ST = el.dataset.id; OD.render(); },
-  'cr-new': () => { const m = OD.modal({ title: 'Add credential', ok: 'Save', body: `${field('Name', 'name', { req: true })}${field('Type', 'kind', { opts: [['ssh_password', 'SSH — password (Linux/macOS)'], ['ssh_key', 'SSH — private key (Linux/macOS)'], ['winrm', 'WinRM (Windows)']] })}${field('Username', 'username', { req: true })}<div id="cf">${credForm('ssh_password')}</div>`,
-      onOk: async el => { const f = OD.formData(el); Object.keys(f).forEach(k => f[k] === '' && delete f[k]); await api('/credentials', { method: 'POST', body: f }); OD.render(); } });
-    $('[name=kind]', m.el).addEventListener('change', e => { $('#cf', m.el).innerHTML = credForm(e.target.value); }); },
-  'cr-del': el => OD.confirm('Delete this credential?', async () => { await api('/credentials/' + el.dataset.id, { method: 'DELETE' }); OD.render(); }, { ok: 'Delete' }),
-  'us-new': () => userModal(), 'us-edit': el => userModal($('#st-pane')._rows.find(u => u.id === +el.dataset.id)),
-  'us-del': el => OD.confirm('Delete this user?', async () => { await api('/users/' + el.dataset.id, { method: 'DELETE' }); OD.render(); }, { ok: 'Delete' }),
-  'acct-pw': async () => { const f = OD.formData($('#st-pane')); await api('/auth/password', { method: 'POST', body: f }); OD.toast('Password updated', 'ok'); },
-  'up-save': async () => { const f = OD.formData($('#st-pane')); await api('/settings/update', { method: 'PUT', body: { repo: f.repo, token: f.token || null } }); OD.toast('Saved', 'ok'); },
-  'portal-toggle': async el => { await api('/settings/portal', { method: 'PUT', body: { enabled: el.checked } }); OD.toast('Updated', 'ok'); },
-  'up-check': async () => {
-    await OD.acts['up-save'](); const r = await api('/update/check'), o = $('#up-out');
-    if (!r.configured) { o.innerHTML = `<div class="banner warn">${icon('alert')} ${esc(r.message)}</div>`; return; }
-    o.innerHTML = r.available ? `<div class="banner">${icon('download')} Version <b>${esc(r.latest)}</b> is available (you have ${esc(r.current)}).</div><pre class="out" style="max-height:200px">${esc(r.notes || 'No release notes')}</pre><div class="mt gap wrap">${r.mode === 'source' ? btn('Install update & restart', 'up-apply', { icon: 'download', cls: 'primary' }) : r.mode === 'packaged' && r.installer ? `<a class="btn primary" href="${esc(r.installer.url)}" rel="noopener">${icon('download')} Download installer</a>` : ''}${r.page ? `<a class="btn" href="${esc(r.page)}" target="_blank" rel="noopener">Release page</a>` : ''}${r.mode === 'source' ? btn('Roll back', 'up-rollback') : ''}</div>${r.mode === 'git-checkout' ? '<p class="hint">Git checkout detected — update with <code>git pull</code>.</p>' : ''}${r.mode === 'packaged' ? '<p class="hint">Desktop installs also update themselves automatically.</p>' : ''}`
-      : `<div class="banner">${icon('check')} You are on the latest version (v${esc(r.current)}).</div>${r.mode === 'source' ? btn('Roll back to previous version', 'up-rollback') : ''}`;
-  },
-  'up-apply': () => OD.confirm('Download, verify (SHA-256) and install the update? The server restarts and the page reloads.', async () => { await api('/update/apply', { method: 'POST' }); waitRestart(); }, { ok: 'Update now', danger: false }),
-  'up-rollback': () => OD.confirm('Restore the previous version from backup and restart?', async () => { await api('/update/rollback', { method: 'POST' }); waitRestart(); }, { ok: 'Roll back' }),
-});
-function waitRestart() {
-  const m = OD.modal({ title: 'Restarting…', footer: false, body: '<div class="gap"><span class="spin"></span> Waiting for the server to come back…</div>' });
-  let n = 0; const iv = setInterval(async () => { n++; try { const r = await fetch('/api/setup/status'); if (r.ok && n > 2) { clearInterval(iv); location.reload(); } } catch (e) { /* still down */ } if (n > 90) { clearInterval(iv); m.close(); OD.toast('Server did not respond; check the service', 'err'); } }, 2000);
-}
-function userModal(u) { OD.modal({ title: u ? 'Edit user' : 'Add user', body: field('Username', 'username', { value: u?.username, req: true }) + field('Email', 'email', { value: u?.email }) + field('Role', 'role', { value: u?.role || 'viewer', opts: [['viewer', 'Viewer — read only'], ['technician', 'Technician — scans, helpdesk, safe actions'], ['admin', 'Admin — everything']] }) + field(u ? 'New password (leave blank to keep)' : 'Password (min 12 chars)', 'password', { type: 'password' }) + field('Disabled', 'disabled', { type: 'checkbox', value: u?.disabled }),
-  onOk: async el => { const f = OD.formData(el); if (!f.password) delete f.password; await api(u ? '/users/' + u.id : '/users', { method: u ? 'PUT' : 'POST', body: f }); OD.render(); } }); }
 })();

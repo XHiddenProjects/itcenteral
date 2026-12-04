@@ -33,9 +33,14 @@ By default the server binds to `127.0.0.1`. Set `ITCENTERAL_HOST=0.0.0.0` only b
 |---|---|---|
 | `ITCENTERAL_DATA` | `~/.itcenteral` | Database, keys, backups |
 | `ITCENTERAL_HOST` / `ITCENTERAL_PORT` | `127.0.0.1` / `8787` | Listen address |
-| `ITCENTERAL_REPO` | `XHiddenProjects/itcenteral` | GitHub repo for updates (also editable in Settings) |
+| `ITCENTERAL_MAX_UPLOAD_MB` | `512` | Largest installer file accepted for deployment uploads |
+| `ITCENTERAL_UPDATE_TOKEN` | unset | Token for update downloads from a private repository |
 | `ITCENTERAL_VAULT_KEY` | generated file | Your own Fernet key for the credential vault |
 | `ITCENTERAL_ALLOW_PUBLIC_SCAN` | `0` | Allow discovery of non-private ranges |
+
+## What is in the box
+
+Dashboard and visualisers, devices and network map, vulnerabilities, compliance and MDM (Windows, Linux, macOS, Android, iOS), helpdesk, deployment (from a URL **or an uploaded installer file**), Active Directory, jobs, a documentation builder (Markdown, blocks, Mermaid, password-protected spaces), MFA and API keys, and plugins with hooks and themes ([docs/PLUGINS.md](docs/PLUGINS.md)). Pages use clean URLs such as `/devices/12`; the customer portal is at `/portal`. Host, port and TLS are configurable in **Settings → Server**.
 
 ## Preparing targets
 
@@ -95,7 +100,7 @@ Repository settings to check once: **Settings → Actions → General → Workfl
 Tests → freezes the backend with PyInstaller → smoke-tests it → builds Windows (NSIS + MSI), macOS (DMG + ZIP, Apple Silicon) and Linux (AppImage + deb) → publishes the Release with `latest*.yml` (desktop auto-update), `itcenteral-update-<ver>.zip` + `SHA256SUMS.txt` (source/server self-update) and build-provenance attestations.
 
 ### How running installs update
-The desktop app updates itself through electron-updater. Server installs use **Settings → Updates**. Git checkouts are told to `git pull`. The update source defaults to `XHiddenProjects/itcenteral` (override with `ITCENTERAL_REPO` or in Settings).
+The desktop app updates itself through electron-updater. Server installs use **Settings → Updates**. Git checkouts are told to `git pull`. The update source is built into the app and is not configurable.
 
 Without signing secrets the installers are built unsigned (the workflow unsets empty secrets so this works). On macOS an unsigned download may need right-click → Open, or `xattr -dr com.apple.quarantine /Applications/ITCenteral.app`.
 
@@ -104,7 +109,7 @@ Optional signing secrets: `CSC_LINK`, `CSC_KEY_PASSWORD` (Windows/macOS certific
 ## Develop
 
 ```bash
-pip install -r backend/requirements-dev.txt && python -m pytest tests -q   # 32 tests incl. a real SSH round-trip
+pip install -r backend/requirements-dev.txt && python -m pytest tests -q   # 70+ tests incl. a real SSH round-trip
 python scripts/build_backend.py                                           # frozen server -> build/backend
 cd electron && npm install && npm start                                   # desktop shell (uses frozen build if present)
 ```

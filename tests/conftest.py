@@ -29,7 +29,9 @@ def admin(client):
 def make_user(client, admin, name, role):
     r = client.post("/api/users", headers=admin, json={"username": name, "password": "another long password", "role": role})
     assert r.status_code == 200, r.text
-    t = client.post("/api/auth/login", json={"username": name, "password": "another long password"}).json()["token"]
+    lr = client.post("/api/auth/login", json={"username": name, "password": "another long password"})
+    assert "token" in lr.json(), lr.text
+    t = lr.json()["token"]
     return {"Authorization": "Bearer " + t}
 
 

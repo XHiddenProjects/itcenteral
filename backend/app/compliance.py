@@ -183,3 +183,7 @@ def score(results: list[dict]) -> int | None:
 def remediation_command(check_id: str) -> str | None:
     c = CHECKS.get(check_id)
     return c[4] if c else None
+
+
+from . import mobile  # noqa: E402  (registers the Android/iOS checks)
+CHECKS.update(mobile.CHECKS)

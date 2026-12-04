@@ -5,16 +5,16 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import actions, ad, collectors, compliance, connectors, db, network, updater, vulns
-from .errors import UserError, public_message
+from . import actions, ad, collectors, compliance, connectors, db, hooks, mobile, names, network, updater, vulns
+from .errors import Reported, UserError, describe, diagnose, public_message
 from .config import MAX_WORKERS
 
 logger = logging.getLogger("itcenteral.ops")
 _pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="task")
 
 
-def submit(kind: str, target: str, fn, actor: str = "system") -> int:
-    tid = db.insert("tasks", kind=kind, target=target, status="queued", created_by=actor, created=time.time())
+def submit(kind: str, target: str, fn, actor: str = "system", device_id: int | None = None) -> int:
+    tid = db.insert("tasks", kind=kind, target=target, status="queued", created_by=actor, created=time.time(), device_id=device_id)
 
     def wrapper():
         lines: list[str] = []
@@ -26,11 +26,15 @@ def submit(kind: str, target: str, fn, actor: str = "system") -> int:
         try:
             fn(log)
             status = "done"
+        except Reported as e:  # already diagnosed and logged with its reference
+            log("ERROR: " + str(e))
+            status = "failed"
         except Exception as e:  # noqa: BLE001 - surface any failure in the task log
-            logger.exception("task %s (%s) failed", tid, kind)
-            log("ERROR: " + public_message(e))
+            log("ERROR: " + describe(diagnose(e, f"task {tid} ({kind})")))
             status = "failed"
         db.update("tasks", tid, status=status, finished=time.time())
+        if status == "failed":
+            hooks.emit("task.failed", {"task_id": tid, "kind": kind, "target": target})
     _pool.submit(wrapper)
     return tid
 
@@ -43,20 +47,59 @@ def get_device(dev_id: int) -> dict:
 
 
 # --------------------------------------------------------------------------- per-device operations
+def _fail(dev_id: int, e: BaseException, what: str) -> Reported:
+    """Record why a device operation failed (visible on the device page and in the task log)."""
+    d = diagnose(e, f"{what} on device {dev_id}")
+    db.update("devices", dev_id, last_error=json.dumps(d), last_error_at=time.time())
+    hooks.emit("scan.failed", {"device_id": dev_id, "code": d["code"], "ref": d["ref"]})
+    return Reported(describe(d))
+
+
+def _set_status(d: dict, status: str) -> None:
+    if d["status"] != status:
+        hooks.emit("device.online" if status == "online" else "device.offline", {"device_id": d["id"], "name": d["name"]})
+
+
 def inventory(dev_id: int, log) -> None:
     d = get_device(dev_id)
+    if d["os_family"] in mobile.MOBILE_FAMILIES:
+        res = compliance.evaluate(d)
+        compliance.store(dev_id, res)
+        log(f"[{d['name']}] mobile device: compliance {compliance.score(res)}% from the last reported posture (phones report via check-in)")
+        return
     log(f"[{d['name']}] collecting inventory over {d['protocol']}...")
-    data = collectors.scan_device(d)
-    d = get_device(dev_id)
-    res = compliance.evaluate(d)
-    compliance.store(dev_id, res)
+    try:
+        data = collectors.scan_device(d)
+        d2 = get_device(dev_id)
+        before = {r["check_id"]: r["result"] for r in db.q("SELECT check_id,result FROM compliance WHERE device_id=?", (dev_id,))}
+        res = compliance.evaluate(d2)
+        compliance.store(dev_id, res)
+    except Exception as e:  # noqa: BLE001
+        raise _fail(dev_id, e, "inventory scan") from None
+    db.update("devices", dev_id, last_error=None, last_error_at=None)
+    _set_status(d, "online")
+    if before and any(before.get(r["check_id"]) not in (None, r["result"]) for r in res):
+        hooks.emit("compliance.changed", {"device_id": dev_id, "name": d["name"], "score": compliance.score(res)})
+    hooks.emit("scan.completed", {"device_id": dev_id, "name": d["name"], "kind": "inventory"})
+    snapshot_metrics()
     log(f"[{d['name']}] {data['info'].get('os_name')} - {len(data['software'])} software items - compliance {compliance.score(res)}%")
 
 
 def vuln_scan(dev_id: int, log) -> None:
     d = get_device(dev_id)
+    if d["os_family"] in mobile.MOBILE_FAMILIES:
+        log(f"[{d['name']}] package vulnerability scanning does not apply to phones; see the compliance checks instead")
+        return
     log(f"[{d['name']}] vulnerability scan...")
-    res = vulns.scan_device(d)
+    try:
+        res = vulns.scan_device(d)
+    except Exception as e:  # noqa: BLE001
+        raise _fail(dev_id, e, "vulnerability scan") from None
+    crit = db.one("SELECT COUNT(*) n FROM findings WHERE device_id=? AND status='open' AND severity='critical'", (dev_id,))["n"]
+    hooks.emit("scan.completed", {"device_id": dev_id, "name": d["name"], "kind": "vulns", "findings": res["total"], "new": res["new"]})
+    if res["new"] and crit:
+        hooks.emit("finding.critical", {"device_id": dev_id, "name": d["name"], "critical": crit})
+    snapshot_metrics()
     log(f"[{d['name']}] {res['total']} findings ({res['new']} new). {res['note']}")
 
 
@@ -77,8 +120,8 @@ def fleet(op, dev_ids: list[int], log, workers: int = 8) -> None:
                 name = get_device(i)["name"]
             except Exception:
                 name = str(i)
-            logger.warning("fleet operation failed for %s: %r", name, e)
-            log(f"[{name}] FAILED: {public_message(e)}")
+            msg = str(e) if isinstance(e, Reported) else describe(diagnose(e, f"fleet operation on {name}"))
+            log(f"[{name}] FAILED: {msg}")
             return False
     with ThreadPoolExecutor(max_workers=workers) as ex:
         for r in ex.map(one, dev_ids):
@@ -157,16 +200,45 @@ def _run_job(job: dict) -> None:
     db.update("jobs", job["id"], last_run=time.time(), last_status="started")
 
 
-def store_assets(found: list[dict]) -> None:
+def store_assets(found: list[dict]) -> list[dict]:
+    """Upsert discovered hosts. Returns the ones that were never seen before."""
     now = time.time()
+    new = []
     for h in found:
-        ex = db.one("SELECT id FROM net_assets WHERE address=?", (h["address"],))
-        vals = dict(hostname=h.get("hostname", ""), mac=h.get("mac", ""), os_guess=h.get("os_guess", ""),
+        vals = dict(hostname=names.short_name(h.get("hostname", "")), mac=h.get("mac", ""), os_guess=h.get("os_guess", ""),
                     ports=json.dumps(h.get("ports", [])), last_seen=now)
+        ex = db.one("SELECT id,mac FROM net_assets WHERE address=?", (h["address"],))
         if ex:
+            if not vals["mac"]:
+                vals["mac"] = ex["mac"] or ""
             db.update("net_assets", ex["id"], **vals)
         else:
             db.insert("net_assets", address=h["address"], first_seen=now, **vals)
+            new.append(h)
+            hooks.emit("device.discovered", {"address": h["address"], "hostname": vals["hostname"], "os_guess": vals["os_guess"]})
+    db.sync_assets()
+    return new
+
+
+_last_metric = 0.0
+
+
+def snapshot_metrics(force: bool = False) -> None:
+    """Record fleet totals for the dashboard trend charts (at most one row per 10 minutes)."""
+    global _last_metric
+    if not force and time.time() - _last_metric < 600:
+        return
+    _last_metric = time.time()
+    try:
+        sev = {r["severity"]: r["n"] for r in db.q("SELECT severity, COUNT(*) n FROM findings WHERE status='open' GROUP BY severity")}
+        cp = db.one("SELECT SUM(result='pass') p, SUM(result='fail') f FROM compliance") or {}
+        total = (cp.get("p") or 0) + (cp.get("f") or 0)
+        dv = db.one("SELECT COUNT(*) n, SUM(status='online') o FROM devices")
+        db.insert("metrics", ts=time.time(), devices=dv["n"], online=dv["o"] or 0, critical=sev.get("critical", 0), high=sev.get("high", 0),
+                  medium=sev.get("medium", 0), low=sev.get("low", 0), compliance=round(100 * (cp.get("p") or 0) / total) if total else None)
+        db.run("DELETE FROM metrics WHERE ts < ?", (time.time() - 400 * 86400,))
+    except Exception:  # noqa: BLE001 - metrics are best-effort
+        logger.debug("metrics snapshot failed", exc_info=True)
 
 
 _mon_lock = threading.Lock()
@@ -206,7 +278,10 @@ def start_scheduler() -> None:
                     if now - (j["last_run"] or 0) >= j["interval_min"] * 60:
                         _run_job(j)
                 _pool.submit(_monitor_tick)
+                from . import live
+                _pool.submit(live.tick)
+                snapshot_metrics()
             except Exception:  # noqa: BLE001 - scheduler must never die
-                pass
+                logger.exception("scheduler iteration failed")
             time.sleep(30)
     threading.Thread(target=loop, daemon=True, name="scheduler").start()

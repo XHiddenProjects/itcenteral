@@ -38,18 +38,15 @@ class UpdateError(PublicError):
 
 
 def repo() -> str:
-    return db.get_setting("update_repo") or GITHUB_REPO
+    """Fixed update source. Deployers can override it with ITCENTERAL_REPO; users cannot change it from the UI."""
+    return GITHUB_REPO
 
 
 def _headers() -> dict:
     h = {"Accept": "application/vnd.github+json", "User-Agent": f"ITCenteral/{__version__}"}
-    tok = db.get_setting("update_token")
+    tok = os.getenv("ITCENTERAL_UPDATE_TOKEN")  # private forks only; never stored or shown in the UI
     if tok:
-        from . import security
-        try:
-            h["Authorization"] = "Bearer " + security.unseal(tok.encode())["t"]
-        except Exception:
-            pass
+        h["Authorization"] = "Bearer " + tok
     return h
 
 
@@ -75,17 +72,17 @@ def check() -> dict:
     r = repo()
     import re
     if not re.match(REPO_RE, r):
-        return {"current": __version__, "configured": False, "available": False, "repo": r, "mode": install_mode(),
-                "message": "Set your GitHub repository in Settings -> Updates (owner/name)."}
+        return {"current": __version__, "configured": False, "available": False, "mode": install_mode(),
+                "message": "The update source is not configured correctly. Contact your administrator."}
     try:
         resp = requests.get(f"https://api.github.com/repos/{r}/releases/latest", headers=_headers(), timeout=15)
     except requests.RequestException as e:
         logger.warning("GitHub release check failed: %r", e)
-        raise UpdateError("Could not reach GitHub (check network access and the repository setting)")
+        raise UpdateError("Could not reach the update server (check this machine's internet access)")
     if resp.status_code == 404:
-        raise UpdateError("No published release found (or repository is private - add an access token).")
+        raise UpdateError("No published release was found.")
     if resp.status_code in (403, 429):
-        raise UpdateError("GitHub rate limit reached; try again later or add an access token.")
+        raise UpdateError("The update server is rate limiting requests; try again later.")
     resp.raise_for_status()
     rel = resp.json()
     tag = rel["tag_name"].lstrip("vV")
@@ -94,8 +91,8 @@ def check() -> dict:
     except InvalidVersion:
         raise UpdateError(f"Release tag '{rel['tag_name']}' is not a valid version")
     assets = [{"name": a["name"], "size": a["size"], "url": a["browser_download_url"], "api_url": a["url"]} for a in rel.get("assets", [])]
-    out = {"current": __version__, "latest": tag, "available": newer, "configured": True, "repo": r, "mode": install_mode(),
-           "notes": (rel.get("body") or "")[:4000], "published": rel.get("published_at"), "page": rel.get("html_url"),
+    out = {"current": __version__, "latest": tag, "available": newer, "configured": True, "mode": install_mode(),
+           "notes": (rel.get("body") or "")[:4000], "published": rel.get("published_at"), "page": None,
            "installer": _installer_for_platform(assets), "checked": time.time()}
     db.set_setting("update_status", {k: out[k] for k in ("latest", "available", "checked", "page")})
     return out

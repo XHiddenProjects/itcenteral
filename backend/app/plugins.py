@@ -1,0 +1,231 @@
+"""Plugins (add-ons): themes, UI extensions, event hooks and optional server-side Python hooks.
+
+Layout: <plugins dir>/<id>/plugin.json with optional files. Two directories are scanned: the built-in
+examples shipped with ITCenteral and the data directory's `plugins/` folder.
+
+Security model
+* The web UI can install only *static* plugins (themes, JS/CSS UI extensions, manifests). Python files are
+  rejected, so nothing uploaded through the browser can execute on the server.
+* Server-side Python (`plugin.py`) runs only if an administrator enables "Allow server-side plugins" AND
+  enables that plugin, and the file was placed on disk by whoever administers the host.
+* Frontend plugin scripts run in the browser with the signed-in user's session. Only install plugins you trust.
+"""
+import base64
+import importlib.util
+import io
+import json
+import logging
+import re
+import zipfile
+from pathlib import Path
+
+from . import db, hooks
+from .config import BUILTIN_PLUGIN_DIR, PLUGIN_DIR
+from .errors import UserError
+
+logger = logging.getLogger("itcenteral.plugins")
+
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,40}$")
+STATIC_EXT = {".js", ".css", ".json", ".svg", ".png", ".jpg", ".webp", ".woff2", ".md", ".txt"}
+MAX_ZIP = 2 * 1024 * 1024
+_loaded: dict[str, object] = {}
+
+
+def _dirs() -> list[tuple[str, Path]]:
+    out = [("user", PLUGIN_DIR)]
+    if BUILTIN_PLUGIN_DIR.exists():
+        out.append(("builtin", BUILTIN_PLUGIN_DIR))
+    return out
+
+
+def _read_manifest(d: Path) -> dict | None:
+    try:
+        m = json.loads((d / "plugin.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict) or not ID_RE.match(str(m.get("id", ""))) or m["id"] != d.name:
+        return None
+    return m
+
+
+def discover() -> dict[str, dict]:
+    found: dict[str, dict] = {}
+    for origin, base in _dirs():
+        if not base.exists():
+            continue
+        for d in sorted(p for p in base.iterdir() if p.is_dir()):
+            m = _read_manifest(d)
+            if m and m["id"] not in found:
+                found[m["id"]] = {"manifest": m, "dir": d, "origin": origin, "has_python": (d / "plugin.py").exists()}
+    return found
+
+
+def enabled_ids() -> set[str]:
+    return set(db.get_setting("plugins_enabled", []) or [])
+
+
+def python_allowed() -> bool:
+    return bool(db.get_setting("plugins_allow_python", False))
+
+
+def public_info(pid: str, p: dict) -> dict:
+    m = p["manifest"]
+    return {
+        "id": pid, "name": str(m.get("name", pid))[:80], "version": str(m.get("version", ""))[:20],
+        "description": str(m.get("description", ""))[:400], "author": str(m.get("author", ""))[:80],
+        "origin": p["origin"], "enabled": pid in enabled_ids(), "has_python": p["has_python"],
+        "hooks": [h for h in (m.get("hooks") or []) if isinstance(h, str)][:30],
+        "themes": [{"id": t.get("id"), "name": t.get("name"), "dark": bool(t.get("dark"))} for t in (m.get("themes") or []) if isinstance(t, dict)],
+        "ui": bool(m.get("ui")),
+    }
+
+
+def listing() -> list[dict]:
+    return [public_info(pid, p) for pid, p in discover().items()]
+
+
+def active_ui() -> list[dict]:
+    """What the browser loads for enabled plugins."""
+    out = []
+    on = enabled_ids()
+    for pid, p in discover().items():
+        if pid not in on:
+            continue
+        m, ui = p["manifest"], p["manifest"].get("ui") or {}
+        base = f"/plugin-assets/{pid}/"
+
+        def safe(files):
+            return [base + f for f in (files or []) if isinstance(f, str) and _safe_rel(f)]
+        out.append({"id": pid, "name": m.get("name", pid), "version": m.get("version", ""),
+                    "scripts": safe(ui.get("scripts") or ([ui["script"]] if ui.get("script") else [])),
+                    "styles": safe(ui.get("styles") or ([ui["style"]] if ui.get("style") else [])),
+                    "themes": [{"id": t["id"], "name": t.get("name", t["id"]), "dark": bool(t.get("dark")), "css": base + t["css"]}
+                               for t in (m.get("themes") or []) if isinstance(t, dict) and re.match(r"^[a-z0-9\-]{2,30}$", str(t.get("id", "")))
+                               and isinstance(t.get("css"), str) and _safe_rel(t["css"])]})
+    return out
+
+
+def _safe_rel(rel: str) -> bool:
+    pp = Path(rel)
+    return bool(rel) and not pp.is_absolute() and ".." not in pp.parts and pp.suffix.lower() in STATIC_EXT
+
+
+def asset_path(pid: str, rel: str) -> Path | None:
+    p = discover().get(pid)
+    if not p or pid not in enabled_ids() or not _safe_rel(rel):
+        return None
+    f = (p["dir"] / rel).resolve()
+    try:
+        f.relative_to(p["dir"].resolve())
+    except ValueError:
+        return None
+    return f if f.is_file() else None
+
+
+# --------------------------------------------------------------------------- server-side hooks
+class PluginAPI:
+    """The small surface handed to server-side plugins."""
+
+    def __init__(self, pid: str):
+        self.id = pid
+        self.logger = logging.getLogger(f"itcenteral.plugin.{pid}")
+
+    def on(self, event: str, fn) -> None:
+        if event != "*" and event not in hooks.EVENTS:
+            raise ValueError(f"Unknown event {event}")
+        hooks.subscribe("plugin:" + self.id, event, fn)
+
+    def emit(self, event: str, data: dict | None = None) -> None:
+        hooks.emit(f"plugin.{self.id}.{event}", data or {})
+
+    def get(self, key: str, default=None):
+        return db.get_setting(f"plugin:{self.id}:{key}", default)
+
+    def set(self, key: str, value) -> None:
+        db.set_setting(f"plugin:{self.id}:{key}", value)
+
+
+def reload_python() -> None:
+    """(Re)register server-side hooks for enabled plugins. Called at start-up and when settings change."""
+    for pid in list(_loaded):
+        hooks.unsubscribe_all("plugin:" + pid)
+    _loaded.clear()
+    if not python_allowed():
+        return
+    on = enabled_ids()
+    for pid, p in discover().items():
+        if pid not in on or not p["has_python"]:
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(f"itcenteral_plugin_{pid.replace('-', '_')}", p["dir"] / "plugin.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if hasattr(mod, "register"):
+                mod.register(PluginAPI(pid))
+            _loaded[pid] = mod
+            logger.info("plugin %s loaded", pid)
+        except Exception:  # noqa: BLE001 - a broken plugin must not stop the server
+            logger.exception("plugin %s failed to load", pid)
+
+
+def set_enabled(pid: str, on: bool) -> None:
+    if pid not in discover():
+        raise UserError("Plugin not found")
+    cur = enabled_ids()
+    cur.add(pid) if on else cur.discard(pid)
+    db.set_setting("plugins_enabled", sorted(cur))
+    reload_python()
+    hooks.emit("plugin.changed", {"id": pid, "enabled": on})
+
+
+def install_zip(b64: str) -> str:
+    """Install a static plugin from a base64 zip. Rejects anything that is not plain web assets."""
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except ValueError:
+        raise UserError("Upload is not valid base64")
+    if len(raw) > MAX_ZIP:
+        raise UserError("Plugin archive is larger than 2 MB")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        raise UserError("Not a zip archive")
+    names = [n for n in zf.namelist() if not n.endswith("/")]
+    prefix = ""
+    if "plugin.json" not in names:
+        tops = {n.split("/")[0] for n in names}
+        if len(tops) == 1 and f"{next(iter(tops))}/plugin.json" in names:
+            prefix = next(iter(tops)) + "/"
+        else:
+            raise UserError("plugin.json not found at the top of the archive")
+    try:
+        manifest = json.loads(zf.read(prefix + "plugin.json"))
+    except ValueError:
+        raise UserError("plugin.json is not valid JSON")
+    pid = str(manifest.get("id", ""))
+    if not ID_RE.match(pid):
+        raise UserError("Plugin id must be 2-41 characters: lowercase letters, digits, - or _")
+    if pid in discover() and discover()[pid]["origin"] == "builtin":
+        raise UserError("A built-in plugin already uses that id")
+    dest = (PLUGIN_DIR / pid).resolve()
+    total = 0
+    files: list[tuple[str, bytes]] = []
+    for n in names:
+        rel = n[len(prefix):] if prefix and n.startswith(prefix) else n
+        if rel != "plugin.json" and not _safe_rel(rel):
+            raise UserError(f"File type not allowed in a web-installed plugin: {Path(rel).suffix or rel}. "
+                            "Server-side (.py) plugins must be copied to the plugins folder on the server.")
+        data = zf.read(n)
+        total += len(data)
+        if total > 6 * 1024 * 1024:
+            raise UserError("Plugin is too large when extracted")
+        files.append((rel, data))
+    if manifest.get("backend") or any(r.endswith(".py") for r, _ in files):
+        raise UserError("Server-side plugins cannot be installed from the browser")
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel, data in files:
+        out = (dest / rel).resolve()
+        out.relative_to(dest)  # zip-slip guard
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
+    return pid
