@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Security
 
+- The desktop shell's start-up check no longer disables certificate validation (CodeQL finding). With HTTPS enabled it only checks that the port accepts connections, and it never bypasses or trusts a certificate.
 - No change to the security model. Host and port still follow the order environment variable, then config file, then default, and binding to a non-loopback address still has to be chosen explicitly.
 
 ## [0.0.7] - 2026-12-05

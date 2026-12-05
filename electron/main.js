@@ -39,8 +39,12 @@ function waitForBackend(port, timeoutMs = 90000) {
   const t0 = Date.now();
   return new Promise((resolve, reject) => {
     const poll = () => {
-      const lib = target.tls ? require('https') : http;
-      lib.get({ host: target.host, port, path: '/api/setup/status', timeout: 1500, rejectUnauthorized: false }, res => { res.resume(); res.statusCode === 200 ? resolve() : retry(); })
+      if (target.tls) {   // HTTPS: only check that the port accepts connections (no certificate is trusted or bypassed here)
+        const sock = net.connect({ host: target.host, port, timeout: 1500 }, () => { sock.destroy(); resolve(); });
+        sock.on('error', retry).on('timeout', () => { sock.destroy(); retry(); });
+        return;
+      }
+      http.get({ host: target.host, port, path: '/api/setup/status', timeout: 1500 }, res => { res.resume(); res.statusCode === 200 ? resolve() : retry(); })
         .on('error', retry).on('timeout', function () { this.destroy(); });
     };
     const retry = () => (Date.now() - t0 > timeoutMs ? reject(new Error('Backend did not start')) : setTimeout(poll, 400));
