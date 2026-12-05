@@ -3,6 +3,23 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.7] - 2026-12-05
+
+### Fixed
+
+- **Settings tabs could not be opened:** clicking a tab in Settings reloaded the current tab again because the address still named the old one. Tabs now navigate to their own address (`/settings/server`, ...), so Back and Forward also work.
+- **Webhooks tab failed to load** ("EVENTS.map is not a function"): the list of events is now read correctly and each event shows its description as a tooltip.
+- **Update check:** an unexpected HTTP status from the update server (for example a 5xx) now shows a readable error instead of an internal server error. The related test no longer depends on internet access, which had made CI fail on machines that can reach GitHub.
+
+### Changed
+
+- **Node 24** is now used for CI and release builds and is the version to use for development (`CONTRIBUTING.md`). JavaScript actions in the workflows run on Node 24 as well.
+
+### Security
+
+- Code-scanning (CodeQL) findings addressed (path handling, socket binding, DOM text): file lookups for the UI, plugin assets, plugin installs and uploaded installers now resolve paths strictly inside their folders; the port-in-use check no longer binds a socket (it probes loopback instead); diagram source is no longer stored in the DOM and rendered diagrams are cleaned before they are attached.
+- Uploaded-installer lookups accept only a 64-character hex hash and are confined to the uploads folder.
+
 ## [0.0.6] - 2026-12-04
 
 ### Added
@@ -33,13 +50,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Removing a device** turns the matching network host into *unmanaged* everywhere, and duplicate addresses return a clear 409 instead of an error.
 - **Internal server errors:** unexpected errors now return a reference ID instead of a bare 500, with the details in the server log. A test visits every GET endpoint to make sure none returns 500.
 - Hard-to-read text and borders in dark themes.
-- **Update check:** an unexpected HTTP status from the update server (for example a 5xx) now shows a readable error instead of an internal server error. The related test no longer depends on internet access, which had made CI fail on machines that can reach GitHub.
 - Plugin assets are served from `/plugin-assets/...` as the UI expects.
 
 ### Security
 
 - `SECURITY.md` documents MFA, API keys, the plugin trust model, document passwords, webhook protections, upload handling and the one-time download links.
-- Code-scanning (CodeQL) findings addressed: file lookups for the UI, plugin assets, plugin installs and uploaded installers now resolve paths strictly inside their folders; the port-in-use check no longer binds a socket (it probes loopback instead); diagram source is no longer stored in the DOM and rendered diagrams are cleaned before they are attached.
 - Webhook targets are signed and cloud-metadata addresses are blocked.
 
 ## [0.0.5] - 2026-12-03
@@ -136,6 +151,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.7]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.7
 [0.0.6]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.6
 [0.0.5]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.5
 [0.0.4]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.4

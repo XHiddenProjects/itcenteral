@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 0.0.x, 0.0.6) | Yes |
+| Latest release (currently 0.0.x, 0.0.7) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
@@ -32,6 +32,10 @@ Installers are **unsigned** unless the maintainers configure code-signing secret
 - **Deployment uploads:** only administrators can upload (`.msi .exe .pkg .deb .rpm`, size capped by `ITCENTERAL_MAX_UPLOAD_MB`). Files are stored by SHA-256 and the server computes the hash itself. The hash is verified on the target before anything is installed. Unreferenced files are deleted after 24 hours. Windows targets fetch the file from a one-time link bound to the device's IP address, valid for 30 minutes and at most two downloads; Linux and macOS targets receive it over SFTP. Serve ITCenteral over HTTPS when targets download over the network.
 - **Update source:** the update repository is fixed in the application and not user-editable. A token for a private repository can only come from the `ITCENTERAL_UPDATE_TOKEN` environment variable.
 - **Errors and logs:** unexpected errors return a reference ID; stack traces stay in the server log in the data folder and are never sent to the browser.
+
+## Automated code scanning
+
+The repository is scanned with CodeQL. Findings are triaged and fixed in the next release; the release notes list security-relevant fixes under **Security**. Uploaded or extracted files are always resolved inside a fixed folder (UI files, plugin assets, installer uploads), and the server never binds a network socket just to test a setting.
 
 ## Reporting a vulnerability
 

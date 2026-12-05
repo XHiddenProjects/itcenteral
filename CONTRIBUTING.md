@@ -10,7 +10,7 @@ Thanks for helping! This guide covers how to report problems, propose changes, a
 
 ## Development setup
 
-You need Python 3.11+ and Node 22 (Node is only needed for the desktop shell and syntax checks).
+You need Python 3.11+ and Node 24 (Node is only needed for the desktop shell and syntax checks).
 
 ```bash
 git clone https://github.com/XHiddenProjects/itcenteral.git

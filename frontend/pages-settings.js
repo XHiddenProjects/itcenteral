@@ -16,7 +16,7 @@ OD.routes.settings = { title: 'Settings', crumb: 'Administration', async render(
   history.replaceState({}, '', '/settings/' + ST);
   await PANES[ST]($('#st-pane'));
 } };
-OD.acts['st-tab'] = el => { ST = el.dataset.id; OD.render(); };
+OD.acts['st-tab'] = el => OD.go('/settings/' + el.dataset.id);
 const pane = () => $('#st-pane');
 const reload = () => PANES[ST](pane());
 
@@ -154,18 +154,18 @@ PANES.mobile = async p => {
 OD.acts['mob-save'] = async () => { if (!OD.validate(pane())) return; const f = OD.formData(pane()); await api('/settings/mobile', { method: 'PUT', body: { min_ios: +f.min_ios, min_android: +f.min_android, patch_days: +f.patch_days } }); OD.toast('Saved', 'ok'); };
 
 /* ============================================================ webhooks + hook activity */
-let WH = [], EVENTS = [];
+let WH = [], EVENTS = [], EVDESC = {};
 PANES.webhooks = async p => {
-  [WH, EVENTS] = await Promise.all([api('/webhooks'), api('/hooks/events')]); const log = await api('/hooks/log');
+  let evs; [WH, evs] = await Promise.all([api('/webhooks'), api('/hooks/events')]); EVDESC = Array.isArray(evs) ? {} : evs; EVENTS = Array.isArray(evs) ? evs : Object.keys(evs); const log = await api('/hooks/log');
   p.innerHTML = `<div class="grid">${card('Webhooks', `<p class="muted">ITCenteral sends a signed JSON POST (<code>X-ITCenteral-Signature: sha256=…</code>, HMAC of the body with your secret) when an event happens. Private-network and link-local targets are allowed only if you enter them deliberately; cloud-metadata addresses are blocked.</p>${table([{ h: 'Name', f: r => `<b>${esc(r.name)}</b><div class="muted mono">${esc(r.url)}</div>` }, { h: 'Events', f: r => `<span class="muted">${esc(r.events === '*' ? 'all events' : r.events)}</span>` }, { h: 'State', f: r => r.enabled ? badge('on', 'ok') : badge('off', 'unknown') }, { h: 'Last delivery', f: r => r.last_fired ? `${fmt.ago(r.last_fired)} ${badge(String(r.last_status), r.last_status >= 200 && r.last_status < 300 ? 'ok' : 'fail')}` : '—' },
       { h: '', cls: 'right nowrap', f: r => btn('Test', 'wh-test', { id: r.id, cls: 'sm' }) + ' ' + btn('Edit', 'wh-edit', { id: r.id, cls: 'sm' }) + ' ' + btn('', 'wh-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) }], WH, { empty: 'No webhooks yet.' })}`, { actions: btn('Add webhook', 'wh-new', { icon: 'plus', cls: 'primary' }) })}
     ${card('Recent hook activity', table([{ h: 'When', f: r => fmt.ago(r.ts) }, { h: 'Source', f: r => esc(r.source) }, { h: 'Event', f: r => `<span class="mono">${esc(r.event)}</span>` }, { h: 'Result', f: r => r.ok ? badge('ok', 'ok') : badge('failed', 'fail') }, { h: 'Detail', f: r => `<span class="muted">${esc(r.detail || '')}</span>` }], log, { empty: 'No hook activity yet.' }), { flush: true })}
-    ${card('Events you can subscribe to', `<div class="gap wrap">${EVENTS.map(e => `<code>${esc(e)}</code>`).join(' ')}</div>`)}</div>`;
+    ${card('Events you can subscribe to', `<div class="gap wrap">${EVENTS.map(e => `<code title="${esc(EVDESC[e] || '')}">${esc(e)}</code>`).join(' ')}</div>`)}</div>`;
 };
 function whModal(w) {
   const sel = w ? (w.events === '*' ? ['*'] : w.events.split(',')) : ['*'];
   OD.modal({ title: w ? 'Edit webhook' : 'Add webhook', wide: true, body: `<div class="row2">${field('Name', 'name', { value: w?.name, req: true, v: 'max:60' })}${field('URL', 'url', { value: w?.url, req: true, v: 'url', ph: 'https://example.com/hook' })}</div>${field(w?.has_secret ? 'Signing secret (blank keeps the current one)' : 'Signing secret (recommended)', 'secret', { type: 'password', v: 'max:200' })}
-    ${field('All events', 'ev_all', { type: 'checkbox', value: sel.includes('*') })}<div class="grid g3" style="gap:0 12px">${EVENTS.map(e => `<label class="chk"><input type="checkbox" name="ev:${esc(e)}" ${sel.includes(e) ? 'checked' : ''}> <span class="mono">${esc(e)}</span></label>`).join('')}</div>${field('Enabled', 'enabled', { type: 'checkbox', value: w ? w.enabled : true })}`,
+    ${field('All events', 'ev_all', { type: 'checkbox', value: sel.includes('*') })}<div class="grid g3" style="gap:0 12px">${EVENTS.map(e => `<label class="chk"><input type="checkbox" name="ev:${esc(e)}" ${sel.includes(e) ? 'checked' : ''}> <span class="mono" title="${esc(EVDESC[e] || '')}">${esc(e)}</span></label>`).join('')}</div>${field('Enabled', 'enabled', { type: 'checkbox', value: w ? w.enabled : true })}`,
     onOk: async m => { const f = OD.formData(m), picked = EVENTS.filter(e => f['ev:' + e]); const events = f.ev_all || !picked.length ? '*' : picked.join(','); const body = { name: f.name, url: f.url, secret: f.secret || null, events, enabled: f.enabled }; await api(w ? '/webhooks/' + w.id : '/webhooks', { method: w ? 'PUT' : 'POST', body }); reload(); } });
 }
 Object.assign(OD.acts, {
