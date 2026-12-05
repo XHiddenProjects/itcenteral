@@ -95,9 +95,9 @@ function waitRestart(url) {
 PANES.server = async p => {
   const s = await api('/settings/server'), it = s.items, fld = (label, k, o = {}) => {
     const lock = it[k].source === 'env';
-    return field(label, k, { value: it[k].value, ...o, attrs: (lock ? 'disabled ' : '') + (o.attrs || ''), hint: (o.hint ? o.hint + ' ' : '') + (lock ? 'Set by an environment variable — change it there.' : `Default ${it[k].default === '' ? '(none)' : it[k].default}.`) });
+    return field(label, k, { value: it[k].value, ...o, attrs: (lock ? 'disabled ' : '') + (o.attrs || ''), hint: (o.hint ? o.hint + ' ' : '') + (lock ? `Locked: the environment variable ${it[k].env} is set, so this cannot be changed here. Remove that variable (or change it where it is set, e.g. your service or Docker configuration) and restart.` : `Default ${it[k].default === '' ? '(none)' : it[k].default}.`) });
   };
-  p.innerHTML = `${s.restart_required ? `<div class="banner warn">${icon('alert')}<div>Saved changes will apply after a restart. ${s.can_restart ? '' : 'This packaged build cannot restart itself; quit and reopen the app or restart the service.'} ${s.can_restart ? btn('Restart now', 'srv-restart', { cls: 'sm', extra: 'style="margin-left:8px"' }) : ''}</div></div>` : ''}
+  p.innerHTML = `${s.restart_required ? `<div class="banner warn">${icon('alert')}<div>Saved changes will apply after a restart. ${s.can_restart || DESK ? '' : 'This packaged build cannot restart itself; quit and reopen the app or restart the service.'} ${s.can_restart ? btn('Restart now', 'srv-restart', { cls: 'sm', extra: 'style="margin-left:8px"' }) : DESK ? btn('Restart app now', 'srv-app-restart', { cls: 'sm', extra: 'style="margin-left:8px"' }) : ''}</div></div>` : ''}
     <div class="grid g2"><div class="card"><div class="hd"><h2>Network</h2></div><div class="bd">
       ${fld('Listen address (host)', 'host', { req: true, v: 'host', hint: '127.0.0.1 = this computer only, 0.0.0.0 = all interfaces.' })}${fld('Port', 'port', { type: 'number', req: true, v: 'port' })}
       ${fld('HTTPS certificate file (PEM)', 'tls_cert', { v: 'max:500', ph: '/path/fullchain.pem' })}${fld('HTTPS private key file', 'tls_key', { v: 'max:500', ph: '/path/privkey.pem' })}
@@ -105,16 +105,18 @@ PANES.server = async p => {
     <div class="card"><div class="hd"><h2>Behaviour</h2></div><div class="bd">
       ${fld('Sign-in session length (hours)', 'session_hours', { type: 'number', v: 'range:1-720' })}${fld('Worker processes', 'workers', { type: 'number', v: 'range:1-128' })}${fld('Log level', 'log_level', { opts: ['DEBUG', 'INFO', 'WARNING', 'ERROR'] })}
       ${fld('Allow scanning public IP ranges', 'allow_public_scan', { type: 'checkbox' })}</div></div></div>
-    <div class="mt gap">${btn('Save configuration', 'srv-save', { cls: 'primary', icon: 'save' })}${s.can_restart ? btn('Restart server', 'srv-restart', { icon: 'refresh' }) : ''}</div>
+    <div class="mt gap">${btn('Save configuration', 'srv-save', { cls: 'primary', icon: 'save' })}${s.can_restart ? btn('Restart server', 'srv-restart', { icon: 'refresh' }) : DESK ? btn('Restart app', 'srv-app-restart', { icon: 'refresh' }) : ''}</div>
     <div class="mt">${card('Where things live', `<dl class="kv"><dt>Version</dt><dd>v${esc(s.version)} (${esc(s.mode)})</dd><dt>Data folder</dt><dd class="mono">${esc(s.data_dir)}</dd><dt>Config file</dt><dd class="mono">${esc(s.config_file)}</dd><dt>Log file</dt><dd class="mono">${esc(s.log_file)}</dd></dl><p class="hint">Precedence: environment variable, then the config file, then the default.</p>`)}</div>`;
   p._s = s;
 };
+const DESK = !!(window.itcenteralDesktop && window.itcenteralDesktop.restart);   // the desktop app can restart itself
 Object.assign(OD.acts, {
+  'srv-app-restart': () => OD.confirm('Restart ITCenteral now? The window closes and reopens with the new settings.', () => window.itcenteralDesktop.restart(), { ok: 'Restart', danger: false }),
   'srv-save': async () => { if (!OD.validate(pane())) return; const f = OD.formData(pane()), cur = pane()._s.items;
     const body = { host: f.host.trim(), port: +f.port, session_hours: +f.session_hours, workers: +f.workers, allow_public_scan: !!f.allow_public_scan, log_level: f.log_level, tls_cert: f.tls_cert || '', tls_key: f.tls_key || '' };
     if (!!body.tls_cert !== !!body.tls_key) throw new Error('Provide both the certificate and the key, or neither');
     const r = await api('/settings/server', { method: 'PUT', body }); OD.toast('Saved — restart to apply', 'ok'); (r.warnings || []).forEach(w => OD.toast(w, 'err'));
-    if (r.locked_by_environment.length) OD.toast('Not changed (environment variable): ' + r.locked_by_environment.join(', '), 'err');
+    if (r.locked_by_environment.length) OD.toast('Not changed, locked by environment variable: ' + r.locked_by_environment.map(k => cur[k].env).join(', ') + '. Remove it to edit here.', 'err');
     pane()._new = { port: body.port, tls: !!body.tls_cert, host: body.host, was: cur.port.running }; reload(); },
   'srv-restart': () => OD.confirm('Restart the server now? Everyone is signed out of in-flight operations; running scans stop.', async () => { const s = await api('/settings/server'), port = s.items.port.value, tls = !!(s.items.tls_cert.value && s.items.tls_key.value);
     await api('/settings/server/restart', { method: 'POST' }); const changed = port !== +(location.port || (location.protocol === 'https:' ? 443 : 80)) || tls !== (location.protocol === 'https:');

@@ -27,7 +27,7 @@ python backend/run.py          # prints a one-time setup token; open http://127.
 **Linux service:** see `scripts/itcenteral.service`.
 **Desktop app:** download the installer from Releases (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.AppImage`/`.deb`). A standalone server bundle (`itcenteral-server-<os>.zip`, no Electron) is also published.
 
-By default the server binds to `127.0.0.1`. Set `ITCENTERAL_HOST=0.0.0.0` only behind HTTPS and a firewall.
+By default the server binds to `127.0.0.1`. Set `ITCENTERAL_HOST=0.0.0.0` only behind HTTPS and a firewall. Host and port can also be changed in **Settings → Server**; an environment variable always overrides the page (the Docker image sets both, so change them with `docker run -e` or `-p` instead).
 
 | Variable | Default | Purpose |
 |---|---|---|

@@ -3,6 +3,18 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.8] - 2026-12-05
+
+### Fixed
+
+- **Listen address and port could not be changed in the desktop app** ("Not changed (environment variable): host, port"). The desktop shell forced `ITCENTERAL_HOST` and `ITCENTERAL_PORT`, which override the settings page. It now reads the host and port you saved in Settings → Server (`config.json`) and connects to them, and no longer sets those variables itself. The only exception is when the default port 8787 is busy; then it picks a free port for that session.
+- The Server settings page has a **Restart app** button in the desktop app, so saved host, port and HTTPS changes take effect without quitting by hand.
+- When a value really is locked by an environment variable (for example `ITCENTERAL_HOST` and `ITCENTERAL_PORT` in the Docker image, where the container port is meant to stay fixed), the page now names the variable and says how to unlock it.
+
+### Security
+
+- No change to the security model. Host and port still follow the order environment variable, then config file, then default, and binding to a non-loopback address still has to be chosen explicitly.
+
 ## [0.0.7] - 2026-12-05
 
 ### Fixed
@@ -151,6 +163,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.8]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.8
 [0.0.7]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.7
 [0.0.6]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.6
 [0.0.5]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.5

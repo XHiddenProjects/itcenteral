@@ -1,6 +1,6 @@
 'use strict';
 /* ITCenteral desktop shell: starts the bundled backend on localhost, shows the UI, and self-updates from GitHub Releases. */
-const { app, BrowserWindow, shell, dialog } = require('electron');
+const { app, BrowserWindow, shell, dialog, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -39,7 +39,8 @@ function waitForBackend(port, timeoutMs = 90000) {
   const t0 = Date.now();
   return new Promise((resolve, reject) => {
     const poll = () => {
-      http.get({ host: '127.0.0.1', port, path: '/api/setup/status', timeout: 1500 }, res => { res.resume(); res.statusCode === 200 ? resolve() : retry(); })
+      const lib = target.tls ? require('https') : http;
+      lib.get({ host: target.host, port, path: '/api/setup/status', timeout: 1500, rejectUnauthorized: false }, res => { res.resume(); res.statusCode === 200 ? resolve() : retry(); })
         .on('error', retry).on('timeout', function () { this.destroy(); });
     };
     const retry = () => (Date.now() - t0 > timeoutMs ? reject(new Error('Backend did not start')) : setTimeout(poll, 400));
@@ -47,13 +48,27 @@ function waitForBackend(port, timeoutMs = 90000) {
   });
 }
 
+/* Host and port are chosen in Settings > Server and stored in <data>/config.json. The shell must not force them through
+   environment variables (that would lock the settings page), so it only reads the file to know where to connect. */
+function savedConfig(dataDir) {
+  try { const c = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8')); return c && typeof c === 'object' ? c : {}; } catch (e) { return {}; }
+}
+const connectHost = h => (!h || ['0.0.0.0', '::', '*', 'localhost'].includes(h) ? '127.0.0.1' : h);
+let target = { host: '127.0.0.1', port: 8787, tls: false };
+
 async function startBackend() {
-  const port = await freePort(8787);
   const dataDir = path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
+  const cfg = savedConfig(dataDir), env = { ...process.env, ITCENTERAL_DATA: dataDir, ITCENTERAL_SETUP_TOKEN: setupToken };
+  let port = Number.isInteger(cfg.port) && cfg.port > 0 ? cfg.port : 8787;
+  if (!(Number.isInteger(cfg.port) && cfg.port > 0)) {
+    const free = await freePort(8787);
+    if (free !== 8787) { port = free; env.ITCENTERAL_PORT = String(free); }   // default port is busy: use another one for this session
+  }
+  target = { host: connectHost(cfg.host), port, tls: !!(cfg.tls_cert && cfg.tls_key) };
   const { cmd, args } = backendCommand();
   backend = spawn(cmd, args, {
-    env: { ...process.env, ITCENTERAL_HOST: '127.0.0.1', ITCENTERAL_PORT: String(port), ITCENTERAL_DATA: dataDir, ITCENTERAL_SETUP_TOKEN: setupToken },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   const logFile = fs.createWriteStream(path.join(dataDir, 'server.log'), { flags: 'a' });
@@ -64,7 +79,7 @@ async function startBackend() {
 }
 
 function createWindow(port) {
-  origin = `http://127.0.0.1:${port}`;
+  origin = `${target.tls ? 'https' : 'http'}://${target.host.includes(':') ? '[' + target.host + ']' : target.host}:${port}`;
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 1000, minHeight: 640, backgroundColor: '#0f1b2d', title: 'ITCenteral', autoHideMenuBar: true,
     icon: path.join(__dirname, 'build', 'icon.png'),
@@ -94,5 +109,7 @@ app.whenReady().then(async () => {
   try { createWindow(await startBackend()); setupAutoUpdate(); }
   catch (e) { dialog.showErrorBox('ITCenteral failed to start', String(e.message || e)); app.quit(); }
 });
+// The settings page asks the shell to restart itself so new host/port/TLS values take effect.
+ipcMain.handle('itcenteral:restart', () => { app.isQuitting = true; app.relaunch(); app.quit(); });
 app.on('before-quit', () => { app.isQuitting = true; if (backend) { backend.kill(); } });
 app.on('window-all-closed', () => app.quit());

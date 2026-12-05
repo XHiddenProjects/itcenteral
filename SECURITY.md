@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 0.0.x, 0.0.7) | Yes |
+| Latest release (currently 0.0.x, 0.0.8) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
@@ -32,6 +32,10 @@ Installers are **unsigned** unless the maintainers configure code-signing secret
 - **Deployment uploads:** only administrators can upload (`.msi .exe .pkg .deb .rpm`, size capped by `ITCENTERAL_MAX_UPLOAD_MB`). Files are stored by SHA-256 and the server computes the hash itself. The hash is verified on the target before anything is installed. Unreferenced files are deleted after 24 hours. Windows targets fetch the file from a one-time link bound to the device's IP address, valid for 30 minutes and at most two downloads; Linux and macOS targets receive it over SFTP. Serve ITCenteral over HTTPS when targets download over the network.
 - **Update source:** the update repository is fixed in the application and not user-editable. A token for a private repository can only come from the `ITCENTERAL_UPDATE_TOKEN` environment variable.
 - **Errors and logs:** unexpected errors return a reference ID; stack traces stay in the server log in the data folder and are never sent to the browser.
+
+## Listen address and HTTPS
+
+ITCenteral listens on `127.0.0.1` by default. Choosing `0.0.0.0` (all interfaces) in Settings → Server, or serving deployment downloads to Windows devices, exposes the service to your network: use HTTPS (a certificate and key in the same settings page, or a TLS reverse proxy) and a firewall. A value set by an environment variable always wins over the settings page, which is shown as locked.
 
 ## Automated code scanning
 
