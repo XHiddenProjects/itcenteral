@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from . import connectors, db
 from .errors import UserError, public_message
@@ -81,10 +82,16 @@ def validate_defs(defs: dict) -> None:
 
 
 # ------------------------------------------------------------------ uploaded installers
-def file_path(sha: str):
-    if not SHA_RE.match(str(sha)):  # only a 64-character hex digest can name a stored file, so no path can be smuggled in
+def file_path(sha: str) -> Path:
+    """Where an uploaded installer lives. Only a 64-character hex digest names a file, and the result must stay inside UPLOAD_DIR."""
+    sha = str(sha).lower()
+    if not SHA_RE.match(sha):
         raise UserError("Invalid file reference")
-    return UPLOAD_DIR / sha.lower()
+    base = os.path.realpath(str(UPLOAD_DIR))
+    full = os.path.normpath(os.path.join(base, sha))
+    if not full.startswith(base + os.sep):
+        raise UserError("Invalid file reference")
+    return Path(full)
 
 
 class Uploader:
