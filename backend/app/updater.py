@@ -83,8 +83,13 @@ def check() -> dict:
         raise UpdateError("No published release was found.")
     if resp.status_code in (403, 429):
         raise UpdateError("The update server is rate limiting requests; try again later.")
-    resp.raise_for_status()
-    rel = resp.json()
+    if resp.status_code >= 400:
+        logger.warning("GitHub release check returned HTTP %s", resp.status_code)
+        raise UpdateError(f"The update server returned an error (HTTP {resp.status_code}); try again later.")
+    try:
+        rel = resp.json()
+    except ValueError:
+        raise UpdateError("The update server sent an unexpected response.")
     tag = rel["tag_name"].lstrip("vV")
     try:
         newer = Version(tag) > Version(__version__)

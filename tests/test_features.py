@@ -145,13 +145,25 @@ def test_server_config_validation(client, admin, viewer):
     assert client.put("/api/settings/server", headers=admin, json={**base, "port": 70000}).status_code == 422
 
 
-def test_update_repo_is_not_exposed_or_editable(client, admin):
+def test_update_repo_is_not_exposed_or_editable(client, admin, monkeypatch):
+    """Offline: CI machines can reach GitHub, and real release data legitimately contains download URLs."""
+    from app import updater
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"tag_name": "v9.9.9", "assets": [], "body": "notes"}
+    monkeypatch.setattr(updater.requests, "get", lambda *a, **k: Resp())
     r = client.get("/api/update/check", headers=admin)
-    assert r.status_code in (200, 409, 502)
-    text = r.text.lower()
-    assert "xhiddenprojects" not in text and '"repo"' not in text
+    assert r.status_code == 200 and r.json()["available"] is True
+    for k in ("repo", "page", "source"):
+        assert k not in r.json() or r.json()[k] is None
     assert client.put("/api/settings/update", headers=admin, json={"repo": "evil/repo"}).status_code in (404, 405)
     assert "repo" not in client.get("/api/settings", headers=admin).json()
+    # an unexpected HTTP status becomes a readable error, not a 500
+    Resp.status_code = 500
+    assert client.get("/api/update/check", headers=admin).status_code == 409
 
 
 # ----------------------------------------------------------------------------------------------- plugins

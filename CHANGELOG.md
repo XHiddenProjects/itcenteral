@@ -33,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Removing a device** turns the matching network host into *unmanaged* everywhere, and duplicate addresses return a clear 409 instead of an error.
 - **Internal server errors:** unexpected errors now return a reference ID instead of a bare 500, with the details in the server log. A test visits every GET endpoint to make sure none returns 500.
 - Hard-to-read text and borders in dark themes.
+- **Update check:** an unexpected HTTP status from the update server (for example a 5xx) now shows a readable error instead of an internal server error. The related test no longer depends on internet access, which had made CI fail on machines that can reach GitHub.
 - Plugin assets are served from `/plugin-assets/...` as the UI expects.
 
 ### Security
