@@ -10,6 +10,7 @@ Security model
   enables that plugin, and the file was placed on disk by whoever administers the host.
 * Frontend plugin scripts run in the browser with the signed-in user's session. Only install plugins you trust.
 """
+import os
 import base64
 import importlib.util
 import io
@@ -114,12 +115,11 @@ def asset_path(pid: str, rel: str) -> Path | None:
     p = discover().get(pid)
     if not p or pid not in enabled_ids() or not _safe_rel(rel):
         return None
-    f = (p["dir"] / rel).resolve()
-    try:
-        f.relative_to(p["dir"].resolve())
-    except ValueError:
+    base = os.path.realpath(str(p["dir"]))
+    full = os.path.realpath(os.path.join(base, os.path.normpath(rel)))
+    if not full.startswith(base + os.sep):
         return None
-    return f if f.is_file() else None
+    return Path(full) if os.path.isfile(full) else None
 
 
 # --------------------------------------------------------------------------- server-side hooks
@@ -223,9 +223,12 @@ def install_zip(b64: str) -> str:
     if manifest.get("backend") or any(r.endswith(".py") for r, _ in files):
         raise UserError("Server-side plugins cannot be installed from the browser")
     dest.mkdir(parents=True, exist_ok=True)
+    base = os.path.realpath(str(dest))
     for rel, data in files:
-        out = (dest / rel).resolve()
-        out.relative_to(dest)  # zip-slip guard
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(data)
+        out = os.path.realpath(os.path.join(base, os.path.normpath(rel)))
+        if not out.startswith(base + os.sep):  # zip-slip guard
+            raise UserError("Archive contains an unsafe path")
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, "wb") as fh:
+            fh.write(data)
     return pid

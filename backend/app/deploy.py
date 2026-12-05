@@ -82,6 +82,8 @@ def validate_defs(defs: dict) -> None:
 
 # ------------------------------------------------------------------ uploaded installers
 def file_path(sha: str):
+    if not SHA_RE.match(str(sha)):  # only a 64-character hex digest can name a stored file, so no path can be smuggled in
+        raise UserError("Invalid file reference")
     return UPLOAD_DIR / sha.lower()
 
 

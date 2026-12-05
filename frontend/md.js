@@ -59,6 +59,17 @@ MD.render = src => {
 /* ---------- mermaid (vendored, lazy) ---------- */
 let mmP = null, mmCount = 0, mmTheme = '';
 const mmLoad = () => mmP || (mmP = new Promise((res, rej) => { const s = document.createElement('script'); s.src = '/vendor/mermaid.min.js'; s.onload = () => res(window.mermaid); s.onerror = () => { mmP = null; rej(new Error('Diagram engine could not be loaded')); }; document.head.appendChild(s); }));
+/* Diagram source typed in an editor is kept in memory (not in the DOM), and the rendered SVG is parsed and cleaned before it is
+   attached, so text is never re-read as HTML. Mermaid also runs in strict mode. */
+const mmSrc = new WeakMap();
+MD.setDiagram = (box, text) => { mmSrc.set(box, String(text)); };
+function mountSvg(box, svg) {
+  const doc = new DOMParser().parseFromString(svg, 'image/svg+xml'), el = doc.documentElement;
+  if (!el || el.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) throw new Error('Diagram could not be drawn');
+  el.querySelectorAll('script,foreignObject,iframe,object,embed').forEach(n => n.remove());
+  el.querySelectorAll('*').forEach(n => [...n.attributes].forEach(a => { if (/^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)) n.removeAttribute(a.name); }));
+  box.replaceChildren(document.importNode(el, true));
+}
 MD.mermaid = async (root, theme) => {
   const boxes = $$('.mermaid-box', root); if (!boxes.length) return;
   let mm; try { mm = await mmLoad(); } catch (e) { boxes.forEach(b => { b.innerHTML = `<div class="mermaid-err">${esc(e.message)}</div>`; }); return; }
@@ -66,8 +77,8 @@ MD.mermaid = async (root, theme) => {
   const want = (theme && theme !== 'default' ? theme : '') || (dark ? 'dark' : 'default');
   if (mmTheme !== want) { mm.initialize({ startOnLoad: false, securityLevel: 'strict', theme: want, fontFamily: 'Inter, system-ui, sans-serif' }); mmTheme = want; }
   for (const b of boxes) {
-    const src = b.dataset.src || ''; if (!src.trim()) { b.innerHTML = '<span class="muted">Empty diagram</span>'; continue; }
-    try { const { svg } = await mm.render('mmd' + (++mmCount), src); b.innerHTML = svg; }
+    const src = mmSrc.has(b) ? mmSrc.get(b) : (b.dataset.src || ''); if (!src.trim()) { b.innerHTML = '<span class="muted">Empty diagram</span>'; continue; }
+    try { const { svg } = await mm.render('mmd' + (++mmCount), src); mountSvg(b, svg); }
     catch (e) { document.getElementById('dmmd' + mmCount)?.remove(); b.innerHTML = `<div class="mermaid-err">Diagram error: ${esc(String(e.message || e).split('\n').slice(0, 3).join('\n'))}</div>`; }
   }
 };
@@ -128,7 +139,7 @@ MD.diagram = (host, { value = '', onChange, mermaidTheme, readOnly } = {}) => {
   host.innerHTML = `<div class="ed"><div class="ed-bar"><select data-dg aria-label="Start from a template" style="width:auto;padding:3px 8px">${diagramOpts().replace('Insert diagram…', 'Start from template…')}</select><span class="grow"></span><button type="button" class="btn ghost sm" data-svg>${icon('download')} SVG</button></div>
     <div class="ed-split"><textarea class="ed-src" spellcheck="false" aria-label="Mermaid source" ${readOnly ? 'readonly' : ''}></textarea><div class="ed-prev md"><div class="mermaid-box"></div></div></div></div>`;
   const ta = $('.ed-src', host), box = $('.mermaid-box', host); ta.value = value || DIAGRAMS.Flowchart; let t = null;
-  const paint = () => { box.dataset.src = ta.value; return MD.mermaid(host, mermaidTheme); };
+  const paint = () => { MD.setDiagram(box, ta.value); return MD.mermaid(host, mermaidTheme); };
   ta.addEventListener('input', () => { onChange && onChange(ta.value); clearTimeout(t); t = setTimeout(paint, 350); });
   ta.addEventListener('keydown', e => { if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); } });
   $('[data-dg]', host).addEventListener('change', e => { const k = e.target.value; if (k && (!ta.value.trim() || confirm('Replace the current diagram with this template?'))) { ta.value = DIAGRAMS[k]; ta.dispatchEvent(new Event('input')); } e.target.value = ''; });
@@ -170,7 +181,7 @@ MD.blocks = (host, { blocks, onChange, mermaidTheme, readOnly } = {}) => {
   };
   host.addEventListener('input', e => {
     const ta = e.target.closest('textarea[data-t]'); if (!ta) return; const i = +ta.closest('.blk').dataset.i; list[i].text = ta.value; changed();
-    if (list[i].type === 'diagram') { clearTimeout(host._dt); host._dt = setTimeout(() => { const bx = $('.mermaid-box', ta.closest('.blk')); if (bx) { bx.dataset.src = ta.value; MD.mermaid(ta.closest('.blk'), mermaidTheme); } }, 400); }
+    if (list[i].type === 'diagram') { clearTimeout(host._dt); host._dt = setTimeout(() => { const bx = $('.mermaid-box', ta.closest('.blk')); if (bx) { MD.setDiagram(bx, ta.value); MD.mermaid(ta.closest('.blk'), mermaidTheme); } }, 400); }
   });
   host.addEventListener('keydown', e => { const ta = e.target.closest('textarea[data-t]'); if (!ta || e.shiftKey || e.key !== 'Enter') return; const i = +ta.closest('.blk').dataset.i, b = list[i];
     if (['text', 'h1', 'h2', 'h3', 'quote'].includes(b.type)) { e.preventDefault(); list.splice(i + 1, 0, { id: bid(), type: b.type.startsWith('h') ? 'text' : b.type === 'quote' ? 'quote' : 'text', text: '' }); changed(); draw(i + 1); } });

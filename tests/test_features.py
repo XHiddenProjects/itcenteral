@@ -356,3 +356,14 @@ def test_unhandled_errors_return_a_reference_not_a_traceback(monkeypatch):
         assert r.status_code in (200, 500)
         if r.status_code == 500:
             assert "secret internals" not in r.text and "Traceback" not in r.text and "ref" in r.text.lower()
+
+
+def test_path_traversal_is_refused(client, admin):
+    for p in ("/..%2f..%2fetc/passwd", "/%2e%2e/backend/app/main.py", "/frontend/../../backend/app/main.py", "/plugin-assets/theme-ocean/..%2f..%2fplugin.json"):
+        r = client.get(p)
+        assert r.status_code in (200, 404) and "FRONTEND_DIR" not in r.text and "root:" not in r.text, p
+    from app import deploy
+    with pytest.raises(Exception):
+        deploy.file_path("../../etc/passwd")
+    from app.main import _static_file
+    assert _static_file("../backend/app/main.py") is None and _static_file("app.css") is not None

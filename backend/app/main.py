@@ -4,6 +4,7 @@ import io
 import ipaddress
 import json
 import os
+from pathlib import Path
 import re
 import logging
 import secrets
@@ -1262,13 +1263,14 @@ def toggle_portal(body: PortalToggle, user: dict = Depends(require("admin"))):
 
 # =========================================================================== static UI (clean URLs, single-page app)
 def _static_file(rel: str):
-    base = FRONTEND_DIR.resolve()
-    f = (base / rel).resolve()
-    try:
-        f.relative_to(base)
-    except ValueError:
+    """Resolve a request path inside the UI folder only; anything that escapes it (.., absolute paths, NUL) is refused."""
+    if not rel or "\x00" in rel or "\\" in rel or rel.startswith("/") or ".." in rel.split("/"):
         return None
-    return f if f.is_file() else None
+    base = os.path.realpath(str(FRONTEND_DIR))
+    full = os.path.realpath(os.path.join(base, os.path.normpath(rel)))
+    if not full.startswith(base + os.sep):
+        return None
+    return Path(full) if os.path.isfile(full) else None
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

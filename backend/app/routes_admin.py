@@ -62,11 +62,11 @@ def save_server_settings(body: ServerIn, user: dict = Depends(require("admin")))
         except (OSError, ssl.SSLError, ValueError):
             raise HTTPException(400, "The certificate and key could not be loaded (check the paths, the PEM format and that they match)")
     if body.port != config.PORT:  # catch "port already in use" now, not after the restart
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("127.0.0.1" if body.host in ("localhost", "::") else (body.host if re.match(r"^\d+\.\d+\.\d+\.\d+$", body.host) else "0.0.0.0"), body.port))
-            except OSError:
-                raise HTTPException(400, f"Port {body.port} is already in use or not allowed on this host")
+        # probe by connecting to the loopback address, so nothing is ever bound to the network
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(("127.0.0.1", body.port)) == 0:
+                raise HTTPException(400, f"Port {body.port} is already in use on this host")
     eff = config.effective()
     values = body.model_dump()
     locked = [k for k in values if eff[k]["source"] == "env"]

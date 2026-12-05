@@ -39,6 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Security
 
 - `SECURITY.md` documents MFA, API keys, the plugin trust model, document passwords, webhook protections, upload handling and the one-time download links.
+- Code-scanning (CodeQL) findings addressed: file lookups for the UI, plugin assets, plugin installs and uploaded installers now resolve paths strictly inside their folders; the port-in-use check no longer binds a socket (it probes loopback instead); diagram source is no longer stored in the DOM and rendered diagrams are cleaned before they are attached.
 - Webhook targets are signed and cloud-metadata addresses are blocked.
 
 ## [0.0.5] - 2026-12-03
