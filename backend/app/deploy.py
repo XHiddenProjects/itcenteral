@@ -33,9 +33,15 @@ TYPES = {
     "windows": ["msi", "exe", "choco", "winget", "ps"],
     "linux": ["pkg", "deb", "rpm", "script"],
     "macos": ["pkg_url", "brew", "script"],
+    # phones are never contacted: the app is assigned and appears on the device's own ITCenteral page, where the owner taps Install
+    "android": ["play", "apk", "link"],
+    "ios": ["appstore", "ipa", "link"],
 }
+MOBILE = ("android", "ios")
+PLAY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+BUNDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{1,120}$")
 # installers that may come from an uploaded file instead of a URL, and the extension each must have
-FILE_EXT = {"msi": ".msi", "exe": ".exe", "pkg_url": ".pkg", "deb": ".deb", "rpm": ".rpm"}
+FILE_EXT = {"msi": ".msi", "exe": ".exe", "pkg_url": ".pkg", "deb": ".deb", "rpm": ".rpm", "apk": ".apk", "ipa": ".ipa"}
 UPLOAD_DIR = DATA_DIR / "uploads"
 MAX_UPLOAD = int(os.getenv("ITCENTERAL_MAX_UPLOAD_MB", "512")) * 1024 * 1024
 logger = logging.getLogger("itcenteral.deploy")
@@ -64,9 +70,25 @@ def validate_defs(defs: dict) -> None:
                 raise UserError(f"{fam}: installer args contain unsupported characters")
             if t in ("deb", "rpm") and d.get("name") and not PKG_RE.match(d["name"]):
                 raise UserError(f"{fam}: invalid package name")
-        elif t in ("deb", "rpm"):
+            if t == "ipa":
+                if not BUNDLE_RE.match(str(d.get("bundle_id", ""))):
+                    raise UserError("ios: the bundle identifier is required (for example com.example.app)")
+                d["bundle_version"] = str(d.get("bundle_version") or "1.0")[:20]
+                if not re.match(r"^[0-9][0-9.]{0,19}$", d["bundle_version"]):
+                    raise UserError("ios: the version must be digits and dots")
+                d["title"] = re.sub(r"[\x00-\x1f<>&\"']", "", str(d.get("title") or "App"))[:60] or "App"
+        elif t in ("deb", "rpm", "ipa"):
             raise UserError(f"{fam}: {t} packages need an uploaded file")
-        elif t in ("msi", "exe", "pkg_url"):
+        elif t == "play":
+            if not PLAY_RE.match(d.get("name", "")):
+                raise UserError("android: enter the Google Play package name, for example com.slack")
+        elif t == "appstore":
+            if not re.match(r"^\d{5,12}$", str(d.get("name", ""))):
+                raise UserError("ios: enter the numeric App Store ID (the digits after /id in the App Store link)")
+        elif t == "link":
+            if not URL_RE.match(d.get("url", "")):
+                raise UserError(f"{fam}: provide an https link")
+        elif t in ("msi", "exe", "pkg_url", "apk"):
             if not URL_RE.match(d.get("url", "")):
                 raise UserError(f"{fam}: provide an https URL (no shell metacharacters) or upload a file")
             if not SHA_RE.match(d.get("sha256", "")):
@@ -191,11 +213,43 @@ def make_link(sha: str, device: dict) -> str:
     return f"{base}/dl/{tok}"
 
 
+def make_mobile_link(sha: str, ip: str, base: str, uses: int = 3) -> str:
+    """One-time download link for a phone, bound to the address it asked from (used for APK and IPA files)."""
+    tok = secrets.token_urlsafe(32)
+    with _links_lock:
+        _links[tok] = {"sha": sha, "ips": {ip}, "exp": time.time() + 1800, "uses": uses}
+    return f"{base}/dl/{tok}"
+
+
+def make_manifest_link(d: dict, ip: str, base: str) -> str:
+    """iOS over-the-air install: a manifest.plist that points at the one-time IPA link. iOS only accepts it over HTTPS."""
+    from xml.sax.saxutils import escape as x
+    ipa = make_mobile_link(d["file"], ip, base)
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+           '<plist version="1.0"><dict><key>items</key><array><dict><key>assets</key><array><dict><key>kind</key><string>software-package</string>'
+           f'<key>url</key><string>{x(ipa)}</string></dict></array><key>metadata</key><dict><key>bundle-identifier</key><string>{x(d["bundle_id"])}</string>'
+           f'<key>bundle-version</key><string>{x(d["bundle_version"])}</string><key>kind</key><string>software</string><key>title</key><string>{x(d["title"])}</string>'
+           '</dict></dict></array></dict></plist>')
+    tok = secrets.token_urlsafe(32)
+    with _links_lock:
+        _links[tok] = {"plist": xml, "ips": {ip}, "exp": time.time() + 1800, "uses": 2}
+    return f"{base}/dl/{tok}"
+
+
+def redeem_plist(tok: str, client_ip: str):
+    with _links_lock:
+        v = _links.get(tok)
+        if not v or "plist" not in v or v["exp"] < time.time() or v["uses"] <= 0 or client_ip not in v["ips"]:
+            return None
+        v["uses"] -= 1
+        return v["plist"]
+
+
 def redeem_link(tok: str, client_ip: str):
     """Returns (path, filename) if the token is valid, unexpired, unused and requested by the device it was made for."""
     with _links_lock:
         v = _links.get(tok)
-        if not v or v["exp"] < time.time() or v["uses"] <= 0:
+        if not v or "sha" not in v or v["exp"] < time.time() or v["uses"] <= 0:
             return None
         if client_ip not in v["ips"]:  # only the device the link was made for may use it
             return None
@@ -274,12 +328,26 @@ def build_command(fam: str, d: dict, action: str, remote: str | None = None, lin
     raise UserError("Unsupported OS")
 
 
+def _assign_mobile(dep_id: int, run_id: int, device: dict, action: str) -> None:
+    """Phones are not contacted. The app is assigned to the device and shown on its ITCenteral page with an Install button."""
+    if action == "uninstall":
+        raise UserError("A phone's apps cannot be removed from here without an MDM. Ask the owner to remove it, or use your MDM.")
+    pkg = db.one("SELECT package_id FROM deployments WHERE id=?", (dep_id,))
+    db.run("DELETE FROM mobile_apps WHERE device_id=? AND package_id=?", (device["id"], pkg["package_id"]))
+    db.insert("mobile_apps", device_id=device["id"], package_id=pkg["package_id"], run_id=run_id, created=time.time())
+    db.update("deployment_runs", run_id, status="success", rc=0, finished=time.time(),
+              output="Assigned. It now appears under “Apps from your IT team” on this device's ITCenteral page; the owner taps Install.")
+
+
 def _run_one(dep_id: int, run_id: int, device: dict, defs: dict, action: str) -> None:
     db.update("deployment_runs", run_id, status="running", started=time.time())
     try:
         d = defs.get(device["os_family"])
         if not d:
             raise UserError(f"Package has no definition for {device['os_family']}")
+        if device["os_family"] in MOBILE:
+            _assign_mobile(dep_id, run_id, device, action)
+            return
         fam, remote, link = device["os_family"], None, None
         uploaded = bool(d.get("file")) and not (action == "uninstall" and d["type"] in ("deb", "rpm"))
         if uploaded:

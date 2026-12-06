@@ -1,0 +1,15 @@
+{
+  "name": "ITCenteral device check-in",
+  "short_name": "ITCenteral",
+  "description": "Keeps this device connected to your IT team's ITCenteral server.",
+  "start_url": "/mobile",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101c30",
+  "theme_color": "#101c30",
+  "icons": [
+    { "src": "/mobile-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/mobile-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

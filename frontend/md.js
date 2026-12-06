@@ -3,6 +3,15 @@
 (() => {
 'use strict';
 const { esc, $, $$, icon } = OD;
+/* GitHub-style alert boxes:  > [!NOTE]  > [!TIP]  > [!IMPORTANT]  > [!WARNING]  > [!CAUTION]  (INFO, SUCCESS and DANGER are accepted too).
+   Text after the tag becomes the title.  Icons are fixed SVG paths; the body is rendered like any other Markdown. */
+const ALERTS = {
+  note: ['Note', '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>'],
+  tip: ['Tip', '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/>'],
+  important: ['Important', '<path d="M4 5h16v11H9l-5 4z"/><path d="M12 8v3M12 13.5h.01"/>'],
+  warning: ['Warning', '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>'],
+  caution: ['Caution', '<path d="M8 3h8l5 5v8l-5 5H8l-5-5V8z"/><path d="M12 8v5M12 16h.01"/>'],
+};
 const MD = OD.md = {};
 
 /* ---------- renderer ---------- */
@@ -21,7 +30,23 @@ MD.inline = inline;
 /* fenced code: highlighted by hl.js when the language is known (the label comes from the fence, escaped) */
 const codeBlock = (code, lang) => { const l = String(lang || '').toLowerCase().replace(/[^\w+#.-]/g, '');
   const hi = window.ITCHighlight ? window.ITCHighlight(code, l) : esc(code);
-  return `<pre${l ? ` data-lang="${esc(l)}"` : ''}><code${l ? ` class="lang-${esc(l)}"` : ''}>${hi}</code></pre>`; };
+  return `<div class="cb"><button type="button" class="cb-copy" data-copy-code aria-label="Copy code to clipboard">Copy</button><pre${l ? ` data-lang="${esc(l)}"` : ''}><code${l ? ` class="lang-${esc(l)}"` : ''}>${hi}</code></pre></div>`; };
+/* one delegated handler for every rendered code block (app, editors preview and the public docs site) */
+if (!window.__cbCopy) {
+  window.__cbCopy = true;
+  document.addEventListener('click', async e => {
+    const b = e.target.closest && e.target.closest('[data-copy-code]'); if (!b) return;
+    const code = b.parentElement.querySelector('pre code'); if (!code) return;
+    const text = code.textContent;
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (x) {
+      const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(t); t.select(); try { ok = document.execCommand('copy'); } catch (y) { ok = false; } t.remove();
+    }
+    b.textContent = ok ? 'Copied' : 'Press Ctrl+C'; b.classList.toggle('done', ok);
+    clearTimeout(b._t); b._t = setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('done'); }, 1800);
+  });
+}
 MD.render = src => {
   const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n'); const out = []; let i = 0;
   const isTable = (a, b) => a && b && a.includes('|') && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(b);
@@ -38,7 +63,10 @@ MD.render = src => {
     }
     if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*$/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
-    if (/^\s*>/.test(l)) { const buf = []; while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, '')); out.push(`<blockquote>${MD.render(buf.join('\n'))}</blockquote>`); continue; }
+    if (/^\s*>/.test(l)) { const buf = []; while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, '')); const al = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|SUCCESS|DANGER)\][ \t]*(.*)$/i.exec(buf[0] || '');
+      if (al) { const k = ({ info: 'note', success: 'tip', danger: 'caution' })[al[1].toLowerCase()] || al[1].toLowerCase(), ti = al[2].trim() || ALERTS[k][0];
+        out.push(`<div class="alert alert-${k}" role="note"><p class="alert-t"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ALERTS[k][1]}</svg><span>${esc(ti)}</span></p>${MD.render(buf.slice(1).join('\n'))}</div>`); continue; }
+      out.push(`<blockquote>${MD.render(buf.join('\n'))}</blockquote>`); continue; }
     if (isTable(l, lines[i + 1])) {
       const head = cells(l), al = cells(lines[i + 1]).map(c => c.startsWith(':') && c.endsWith(':') ? 'center' : c.endsWith(':') ? 'right' : ''); i += 2; const body = [];
       while (i < lines.length && lines[i].includes('|') && !/^\s*$/.test(lines[i])) body.push(cells(lines[i++]));
@@ -124,7 +152,7 @@ const linePrefix = (ta, p) => {
 const insertAt = (ta, text) => { const s = ta.selectionStart; const pre = s && ta.value[s - 1] !== '\n' ? '\n\n' : ''; ta.setRangeText(pre + text + '\n', s, ta.selectionEnd, 'end'); ta.focus(); ta.dispatchEvent(new Event('input')); };
 const TB = [['bold', 'Bold (Ctrl+B)', t => wrap(t, '**')], ['italic', 'Italic (Ctrl+I)', t => wrap(t, '*')], ['code', 'Inline code', t => wrap(t, '`', '`', 'code')], null,
   ['H1', 'Heading 1', t => linePrefix(t, '# ')], ['H2', 'Heading 2', t => linePrefix(t, '## ')], ['H3', 'Heading 3', t => linePrefix(t, '### ')], null,
-  ['list', 'Bulleted list', t => linePrefix(t, '- ')], ['1.', 'Numbered list', t => linePrefix(t, (l, i) => `${i + 1}. ${l}`)], ['☑', 'Task list', t => linePrefix(t, '- [ ] ')], ['quote', 'Quote', t => linePrefix(t, '> ')], null,
+  ['list', 'Bulleted list', t => linePrefix(t, '- ')], ['1.', 'Numbered list', t => linePrefix(t, (l, i) => `${i + 1}. ${l}`)], ['☑', 'Task list', t => linePrefix(t, '- [ ] ')], ['quote', 'Quote', t => linePrefix(t, '> ')], ['alert', 'Alert box (> [!NOTE], TIP, IMPORTANT, WARNING, CAUTION)', t => linePrefix(t, (l, i) => (i ? '> ' : '> [!NOTE]\n> ') + l)], null,
   ['link', 'Link (Ctrl+K)', t => { const s = t.selectionStart, sel = t.value.slice(s, t.selectionEnd) || 'link text'; t.setRangeText(`[${sel}](https://)`, s, t.selectionEnd, 'end'); t.focus(); t.dispatchEvent(new Event('input')); }],
   ['grid', 'Table', t => insertAt(t, '| Column A | Column B |\n| --- | --- |\n| Cell | Cell |')], ['code', 'Code block', t => insertAt(t, '```\ncode\n```'), 'file'], ['—', 'Divider', t => insertAt(t, '---')]];
 MD.editor = (host, { value = '', onChange, mermaidTheme, readOnly } = {}) => {
@@ -172,7 +200,7 @@ MD.blocksToMarkdown = blocks => (blocks || []).map(b => {
     case 'h1': return '# ' + t; case 'h2': return '## ' + t; case 'h3': return '### ' + t;
     case 'bullets': return ls.map(l => '- ' + l).join('\n'); case 'numbers': return ls.map((l, i) => `${i + 1}. ${l}`).join('\n');
     case 'todo': return ls.map(l => (/^\[x\]\s/i.test(l) ? '- [x] ' + l.slice(4) : '- [ ] ' + l.replace(/^\[ \]\s/, ''))).join('\n');
-    case 'quote': return ls.map(l => '> ' + l).join('\n'); case 'callout': return ls.map((l, i) => '> ' + (i ? '' : '**Note:** ') + l).join('\n');
+    case 'quote': return ls.map(l => '> ' + l).join('\n'); case 'callout': return '> [!NOTE]\n' + ls.map(l => '> ' + l).join('\n');
     case 'code': return '```' + (/^[\w+#.-]{1,20}$/.test(b.lang || '') ? b.lang : '') + '\n' + t + '\n```'; case 'diagram': return '```mermaid\n' + t + '\n```'; case 'divider': return '---';
     case 'table': { const rows = ls.map(l => l.split('|').map(c => c.trim())); if (!rows.length) return ''; const w = Math.max(...rows.map(r => r.length)); const pad = r => '| ' + Array.from({ length: w }, (_, i) => r[i] || '').join(' | ') + ' |'; return [pad(rows[0]), '| ' + Array(w).fill('---').join(' | ') + ' |', ...rows.slice(1).map(pad)].join('\n'); }
     default: return t;

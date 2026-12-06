@@ -29,6 +29,10 @@ logger = logging.getLogger("itcenteral.plugins")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,40}$")
 STATIC_EXT = {".js", ".css", ".json", ".svg", ".png", ".jpg", ".webp", ".woff2", ".md", ".txt"}
 MAX_ZIP = 2 * 1024 * 1024
+class Text(str):
+    """Return this from a plugin route handler to send plain text (for example an install script) instead of JSON."""
+
+
 _loaded: dict[str, object] = {}
 _routes: dict[str, list] = {}   # plugin id -> [(method, compiled path regex, auth, handler)]
 ROLES = ("viewer", "technician", "admin", "public")
@@ -63,8 +67,11 @@ def discover() -> dict[str, dict]:
     return found
 
 
+RENAMED = {"theme-ocean": "theme-swapper"}   # plugin ids that changed; an installation that enabled the old one keeps its theme
+
+
 def enabled_ids() -> set[str]:
-    return set(db.get_setting("plugins_enabled", []) or [])
+    return {RENAMED.get(i, i) for i in (db.get_setting("plugins_enabled", []) or [])}
 
 
 def python_allowed() -> bool:
@@ -79,7 +86,7 @@ def public_info(pid: str, p: dict) -> dict:
         "origin": p["origin"], "enabled": pid in enabled_ids(), "has_python": p["has_python"], "trusted_builtin": _trusted_builtin(p),
         "python_active": pid in _loaded,
         "hooks": [h for h in (m.get("hooks") or []) if isinstance(h, str)][:30],
-        "themes": [{"id": t.get("id"), "name": t.get("name"), "dark": bool(t.get("dark"))} for t in (m.get("themes") or []) if isinstance(t, dict)],
+        "themes": [{"id": t.get("id"), "name": t.get("name"), "dark": bool(t.get("dark")), "family": t.get("family")} for t in (m.get("themes") or []) if isinstance(t, dict)],
         "ui": bool(m.get("ui")),
     }
 
@@ -103,7 +110,9 @@ def active_ui() -> list[dict]:
         out.append({"id": pid, "name": m.get("name", pid), "version": m.get("version", ""),
                     "scripts": safe(ui.get("scripts") or ([ui["script"]] if ui.get("script") else [])),
                     "styles": safe(ui.get("styles") or ([ui["style"]] if ui.get("style") else [])),
-                    "themes": [{"id": t["id"], "name": t.get("name", t["id"]), "dark": bool(t.get("dark")), "css": base + t["css"]}
+                    "themes": [{"id": t["id"], "name": t.get("name", t["id"]), "dark": bool(t.get("dark")), "css": base + t["css"],
+                                "family": t["family"] if re.match(r"^[a-z0-9]{2,20}$", str(t.get("family", ""))) else None,
+                                "mode": t.get("mode") if t.get("mode") in ("light", "dark") else None}
                                for t in (m.get("themes") or []) if isinstance(t, dict) and re.match(r"^[a-z0-9\-]{2,30}$", str(t.get("id", "")))
                                and isinstance(t.get("css"), str) and _safe_rel(t["css"])]})
     return out

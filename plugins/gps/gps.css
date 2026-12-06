@@ -23,3 +23,5 @@
 .gps-alert{background:var(--crit-bg);color:var(--crit);border-radius:8px;padding:8px 10px;font-weight:600}
 .gps-actions{display:flex;gap:8px;flex-wrap:wrap}
 [data-row]{cursor:pointer}[data-row].sel{background:var(--panel2);box-shadow:inset 3px 0 var(--brand)}
+.gps-ok{background:var(--ok-bg);color:var(--ok);border-radius:8px;padding:8px 10px;font-weight:600}
+.chk{display:flex;gap:8px;align-items:center;margin:8px 0}

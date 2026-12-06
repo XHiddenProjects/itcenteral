@@ -3,6 +3,32 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.11] - 2026-12-06
+
+### Added
+
+- **Easy phone enrolment.** Devices, *Connect a phone* makes a short-lived link and QR code. On iOS it installs a web-clip profile, on Android an installable web app (PWA); the phone adds itself and starts checking in (`/mobile`).
+- **Deploy to Android and iOS.** Packages can carry Android (store link or APK) and iOS (store link, web clip or signed IPA) entries; phones list them under *Apps*.
+- **Software tab actions.** Update or uninstall software on a device from its Software tab (admin only, audited).
+- **GPS reporter that runs on the device** (Windows, Linux, macOS) so locations no longer depend on a browser tab; installers and one-liners with the correct PowerShell command (no `curl` alias error). Location services can be forced on by policy.
+- **Theme swapper** (formerly *Ocean*): 15 themes, each with light and dark versions.
+- **Copy button** on every code block and **alert boxes** (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) in Markdown.
+- **Knowledge base screenshots** for the step-by-step articles; unedited starter articles refresh automatically.
+
+### Changed
+
+- **Privileges:** read-only actions (services, processes, disk, users) no longer ask for root/administrator; a privilege probe on *Test connection* reports what the account can do, and failures show a hint.
+- **Windows Update** runs as a one-time SYSTEM scheduled task, fixing `E_ACCESSDENIED` over remote sessions.
+- Mermaid diagrams accept the full syntax (loose mode with a safe fallback).
+
+### Fixed
+
+- Active Directory table corners now match the rounded card.
+
+### Security
+
+- Mobile enrolment links and report tokens are random, stored hashed, expiring/revocable and rate limited. Software update/uninstall is admin-only. See `SECURITY.md` for the GPS reporter token file and web-clip signing limits.
+
 ## [0.0.10] - 2026-12-06
 
 ### Changed
@@ -208,6 +234,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.11]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.11
 [0.0.10]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.10
 [0.0.9]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.9
 [0.0.8]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.8

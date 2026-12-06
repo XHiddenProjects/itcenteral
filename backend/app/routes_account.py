@@ -170,6 +170,7 @@ def delete_key(kid: int, user: dict = Depends(current_user)):
 # --------------------------------------------------------------------------- preferences
 class Prefs(BaseModel):
     theme: Optional[str] = Field(None, pattern=r"^[a-z0-9\-]{2,30}$")
+    mode: Optional[str] = Field(None, pattern=r"^(system|light|dark)$")   # light/dark version for theme-swapper families
     accent: Optional[str] = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
     density: Optional[str] = Field(None, pattern=r"^(comfortable|compact)$")
     font: Optional[str] = Field(None, pattern=r"^(small|normal|large)$")

@@ -261,3 +261,16 @@ pre.out{background:var(--code-bg);color:var(--code-text);padding:14px;border-rad
 
 .pager{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--border)}.pager .btn[disabled]{opacity:.45}
 .md .mermaid-box foreignObject{overflow:visible}
+
+.cb{position:relative;margin:.8em 0}.cb pre{margin:0}.md .cb pre[data-lang]::before{right:auto;left:12px}
+.cb-copy{position:absolute;top:5px;right:6px;z-index:1;font:600 .72rem var(--font,inherit);padding:3px 9px;border-radius:6px;border:1px solid var(--border-strong,var(--border));background:var(--panel);color:var(--text);cursor:pointer;opacity:.85}
+.cb-copy:hover,.cb-copy:focus-visible{opacity:1;border-color:var(--brand)}.cb-copy.done{color:var(--ok);border-color:var(--ok)}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+
+.md .alert{--ac:var(--low);margin:.9em 0;padding:.7em 1em .8em;border-left:4px solid var(--ac);border-radius:0 8px 8px 0;background:color-mix(in srgb,var(--ac) 11%,var(--panel));color:var(--text)}
+.md .alert>:last-child{margin-bottom:0}.md .alert p{margin:.4em 0}
+.md .alert-t{display:flex;align-items:center;gap:8px;font-weight:700;margin:0 0 .3em!important;color:var(--text)}.md .alert-t svg{flex:none;color:var(--ac)}
+.md .alert-tip{--ac:var(--ok)}.md .alert-important{--ac:var(--c4)}.md .alert-warning{--ac:var(--med)}.md .alert-caution{--ac:var(--crit)}
+/* a table that sits directly in a card follows the card's rounded corners */
+.card>.tw:first-child{border-top-left-radius:calc(var(--radius) - 1px);border-top-right-radius:calc(var(--radius) - 1px)}
+.card>.tw:last-child{border-bottom-left-radius:calc(var(--radius) - 1px);border-bottom-right-radius:calc(var(--radius) - 1px)}

@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS packages(
   defs TEXT NOT NULL, created REAL);
 CREATE TABLE IF NOT EXISTS package_files(
   sha256 TEXT PRIMARY KEY, name TEXT, size INTEGER, created REAL, created_by TEXT);
+CREATE TABLE IF NOT EXISTS mobile_apps(
+  id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL, package_id INTEGER NOT NULL, run_id INTEGER, created REAL,
+  UNIQUE(device_id, package_id), FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS deployments(
   id INTEGER PRIMARY KEY, package_id INTEGER, package_name TEXT, action TEXT, created_by TEXT,
   created REAL, finished REAL, status TEXT DEFAULT 'running');

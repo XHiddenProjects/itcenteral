@@ -24,6 +24,7 @@ EVENTS = {
     "device.updated": "A device was edited",
     "device.deleted": "A device was removed (it becomes unmanaged)",
     "device.discovered": "A new host appeared on the network",
+    "device.enrolled": "A phone or tablet enrolled itself with an enrolment link",
     "device.online": "A device became reachable",
     "device.offline": "A device stopped responding",
     "scan.completed": "An inventory or vulnerability scan finished",

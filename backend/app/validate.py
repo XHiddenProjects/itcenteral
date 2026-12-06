@@ -21,3 +21,16 @@ def require_email(v: str) -> str:
     if not valid_email(v):
         raise UserError("Enter a valid email address, for example name@company.com")
     return v
+
+
+import re as _re
+
+_SERVER_RX = _re.compile(r"^https?://(?:[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:]+\])(?::\d{1,5})?(?:/[A-Za-z0-9._~/-]*)?$")
+
+
+def server_url(v: str) -> str:
+    """A base address a device can call, such as http://192.168.1.10:8787 or https://itc.example.com. No query, fragment or spaces."""
+    v = (v or "").strip().rstrip("/")
+    if not _SERVER_RX.match(v):
+        raise ValueError("Server address must look like http://192.168.1.10:8787 or https://itc.example.com")
+    return v

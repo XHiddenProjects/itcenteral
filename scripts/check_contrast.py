@@ -3,8 +3,11 @@
 import re, sys, pathlib
 css = (pathlib.Path(__file__).resolve().parent.parent / "frontend" / "app.css").read_text()
 themes = {}
-for m in re.finditer(r"(?::root,)?\[data-theme=(\w+)\]\{(.*?)\n\}", css, re.S):
+for m in re.finditer(r"(?::root,)?\[data-theme=([\w-]+)\]\{(.*?)\n\}", css, re.S):
     themes[m.group(1)] = dict(re.findall(r"--([\w-]+):(#[0-9a-fA-F]{3,6})", m.group(2)))
+for f in sorted((pathlib.Path(__file__).resolve().parent.parent / "plugins").glob("*/*.css")):  # themes shipped as plugins
+    for m in re.finditer(r"\[data-theme=([\w-]+)\]\{([^}]*)\}", f.read_text()):
+        themes[m.group(1)] = dict(re.findall(r"--([\w-]+):(#[0-9a-fA-F]{3,6})", m.group(2)))
 def lum(h):
     h = h.lstrip("#"); h = "".join(c * 2 for c in h) if len(h) == 3 else h
     c = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]

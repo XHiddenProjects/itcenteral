@@ -81,7 +81,7 @@ OD.routes.devices = { title: 'Devices', crumb: 'Inventory', live: true,
     <input id="dq" data-live="dev-filter" placeholder="Search name, IP, tag, serial…" aria-label="Search devices">
     <select id="dos" data-change="dev-filter" aria-label="OS filter"><option value="">All OS</option><option value="windows">Windows</option><option value="linux">Linux</option><option value="macos">macOS</option><option value="android">Android</option><option value="ios">iOS</option></select>
     <span class="muted" id="sel-count"></span><span class="grow"></span>
-    ${OD.can('technician') ? btn('Scan selected', 'dev-scan-sel', { icon: 'refresh', extra: 'data-needs-sel disabled' }) + btn('Import CSV', 'dev-import', { icon: 'upload' }) + btn('Add device', 'dev-add', { icon: 'plus', cls: 'primary' }) : ''}
+    ${OD.can('technician') ? btn('Scan selected', 'dev-scan-sel', { icon: 'refresh', extra: 'data-needs-sel disabled' }) + btn('Import CSV', 'dev-import', { icon: 'upload' }) + (OD.can('admin') ? btn('Connect a phone', 'dev-mobile', { icon: 'phone' }) : '') + btn('Add device', 'dev-add', { icon: 'plus', cls: 'primary' }) : ''}
     ${btn('Export', 'dev-export', { icon: 'download' })}
   </div><div class="card"><div id="dev-body"></div></div>`;
   paintDevices();
@@ -94,6 +94,23 @@ Object.assign(OD.acts, {
   'dev-all': el => { $$('#dev-body tbody input[data-item=dev]').forEach(c => { el.checked ? SEL.add(+c.dataset.id) : SEL.delete(+c.dataset.id); }); selUi(); },
   'dev-export': () => OD.download('/reports/inventory.csv', 'inventory.csv'),
   'dev-add': () => deviceModal(),
+  'dev-mobile': async () => {
+    let urls = []; try { urls = (await api('/enroll/urls')).urls || []; } catch (e) { /* use this page's address */ }
+    const m = OD.modal({ title: 'Connect a phone or tablet', wide: true, ok: 'Create link', cancel: 'Close', body: `<p class="muted">Create a link and QR code. The person opens it on their phone, names the device and taps Connect — no app store, no typing of tokens. Several phones can use the same link until it expires.</p>
+        ${field('Server address the phone will use', 'server', { req: true, v: 'required', value: urls[0] || location.origin, ph: 'https://itc.example.com' })}
+        ${field('Link is valid for', 'hours', { value: '24', opts: [['1', '1 hour'], ['24', '1 day'], ['72', '3 days'], ['168', '7 days']] })}
+        <p class="muted">Phones need to reach this address; browsers only allow “Install app” over HTTPS.</p><div data-out></div>`,
+      onOk: async ov => {
+        const r = await api('/enroll/mobile-link', { method: 'POST', body: { server: ov.querySelector('[name=server]').value.trim(), hours: +ov.querySelector('[name=hours]').value } });
+        ov.querySelector('[data-out]').innerHTML = `<hr><div class="row2" style="align-items:center"><img src="${esc(r.qr)}" alt="QR code for the enrolment link" width="190" height="190" style="background:#fff;border-radius:8px">
+          <div><p><b>Scan with the phone’s camera</b>, or send this link:</p><div class="cb"><button type="button" class="cb-copy" data-copy-code aria-label="Copy link">Copy</button><pre><code>${esc(r.url)}</code></pre></div>
+          <p class="muted">Expires ${esc(new Date(r.expires * 1000).toLocaleString())}. <a href="#" data-act="mobile-revoke">Revoke now</a></p></div></div>
+          <h3>What the person sees</h3><ol class="muted"><li>The page names the phone (they can change it) and shows what will be shared.</li><li><b>iPhone/iPad:</b> after connecting they can download a profile that adds a home-screen icon.</li><li><b>Android:</b> Chrome offers “Install app”; the device then checks in each time it opens.</li></ol>`;
+        return false;
+      } });
+    return m;
+  },
+  'mobile-revoke': async () => { await api('/enroll/mobile-link', { method: 'DELETE' }); OD.toast('Enrolment link revoked', 'ok'); },
   'dev-scan-sel': () => OD.modal({ title: `Scan ${SEL.size} device(s)`, ok: 'Start scan', body: field('Scan type', 'mode', { opts: [['full', 'Full — inventory, compliance, vulnerabilities'], ['inventory', 'Inventory + compliance only'], ['vulns', 'Vulnerabilities only']] }),
     onOk: async el => { const t = await api('/scan/fleet', { method: 'POST', body: { device_ids: [...SEL], mode: OD.formData(el).mode } }); setTimeout(async () => { await OD.watchTask(t.task_id, 'Fleet scan'); OD.render(); }, 50); } }),
   'dev-import': () => OD.modal({ title: 'Import devices from CSV', ok: 'Import', body: `<p class="hint">Columns: <code>name,address,os_family,tags,role,credential</code>. os_family is windows, linux, macos, android or ios (mobile rows need no address). credential is the saved credential's name. Every row is checked first; nothing is imported if any row is invalid.</p><label class="f"><span>CSV file</span><input type="file" id="csvf" accept=".csv,text/csv"></label>`,
@@ -222,17 +239,30 @@ const connCard = () => card('Connection', `<dl class="kv"><dt>Protocol</dt><dd>$
 function paintSw() {
   const q = ($('#swq')?.value || '').toLowerCase(); const rows = (D.sw || []).filter(s => !q || (s.name + ' ' + s.publisher).toLowerCase().includes(q));
   $('#swn').textContent = `${rows.length} of ${D.sw.length}`;
-  $('#swt').innerHTML = table([{ h: 'Name', f: r => esc(r.name) }, { h: 'Version', f: r => `<span class="mono">${esc(r.version)}</span>` }, { h: 'Publisher', f: r => esc(r.publisher) }], rows.slice(0, 1500), { empty: 'No software recorded' });
+  $('#swt').innerHTML = table([{ h: 'Name', f: r => esc(r.name) }, { h: 'Version', f: r => `<span class="mono">${esc(r.version)}</span>${r.fix ? ` <span class="badge medium" title="An open vulnerability is fixed in ${esc(r.fix)}">update to ${esc(r.fix)}</span>` : ''}` }, { h: 'Publisher', f: r => esc(r.publisher) },
+    ...(OD.can('admin') && !MOBILE(D.os_family) ? [{ h: '', cls: 'right nowrap', f: r => (r.fix ? btn('Update', 'sw-update', { id: r.name, cls: 'sm primary' }) + ' ' : '') + btn('Uninstall', 'sw-uninstall', { id: r.name, cls: 'sm danger' }) }] : [])], rows.slice(0, 1500), { empty: 'No software recorded' });
 }
+const swDo = (name, action) => {
+  const word = action === 'uninstall' ? 'Uninstall' : 'Update';
+  OD.confirm(`${word} “${name}” on ${D.name}? This runs on the device with administrator rights${action === 'uninstall' ? ' and removes the program' : ''}.`, async () => {
+    const t = OD.toast(`${word}ing ${name}…`, 'ok');
+    try {
+      const r = await api(`/devices/${D.id}/software/action`, { method: 'POST', body: { name, action } });
+      OD.modal({ title: `${word} ${name}`, footer: false, body: `<p>${badge(r.ok ? 'done' : 'exit ' + r.rc, r.ok ? 'ok' : 'fail')} ${r.ok ? (action === 'uninstall' ? 'Removed.' : 'Updated. Rescan the device to refresh versions and findings.') : 'The device reported a problem.'}</p><pre class="out">${esc(r.output || '(no output)')}</pre>` });
+      if (r.ok) { D.sw = null; if (DTAB === 'software') { D.sw = await api(`/devices/${D.id}/software`); paintSw(); } }
+    } catch (e) { OD.toast(e.message, 'err'); }
+  });
+};
 const showOut = r => { DOUT = `<div class="card"><div class="hd"><h2>Output</h2>${badge(r.rc === 0 ? 'exit 0' : 'exit ' + r.rc, r.rc === 0 ? 'ok' : 'fail')}</div><div class="bd"><pre class="out">${esc(r.output || '(no output)')}</pre></div></div>`; const o = $('#dout'); if (o) o.innerHTML = DOUT; };
 const scanDevice = async mode => { const t = await api(`/devices/${D.id}/scan`, { method: 'POST', body: { mode } }); await OD.watchTask(t.task_id, 'Scanning ' + D.name); OD.render(); };
 Object.assign(OD.acts, {
   'd-tab': el => { DTAB = el.dataset.id; paintDeviceTabs(); },
   'd-swq': paintSw,
   'sw-export': () => OD.download('/reports/software.csv', 'software.csv'),
+  'sw-uninstall': el => swDo(el.dataset.id, 'uninstall'), 'sw-update': el => swDo(el.dataset.id, 'update'),
   'd-scan': () => scanDevice('full'),
   'd-test': async () => {
-    try { const r = await api(`/devices/${D.id}/test`, { method: 'POST' }); OD.toast('Connected: ' + r.hostname, 'ok'); OD.render(); }
+    try { const r = await api(`/devices/${D.id}/test`, { method: 'POST' }); OD.toast('Connected: ' + r.hostname + (r.privilege_note ? ' — ' + r.privilege_note : ''), r.privilege === 'standard' ? 'err' : 'ok'); OD.render(); }
     catch (e) { OD.toast(e.message, 'err'); OD.render(); }  // reload so the saved failure details show on the page
   },
   'd-mtoken': () => OD.confirm('Create a new check-in token? Any previous token for this device stops working.', async () => { const r = await api(`/devices/${D.id}/mobile-token`, { method: 'POST' });

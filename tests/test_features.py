@@ -193,7 +193,7 @@ def test_plugin_install_is_static_only(client, admin):
 def test_builtin_example_plugins_are_valid():
     from app import plugins
     found = plugins.discover()
-    for pid in ("theme-ocean", "hello-page", "python-audit-log"):
+    for pid in ("theme-swapper", "hello-page", "python-audit-log"):
         assert pid in found, pid
 
 
@@ -359,7 +359,7 @@ def test_unhandled_errors_return_a_reference_not_a_traceback(monkeypatch):
 
 
 def test_path_traversal_is_refused(client, admin):
-    for p in ("/..%2f..%2fetc/passwd", "/%2e%2e/backend/app/main.py", "/frontend/../../backend/app/main.py", "/plugin-assets/theme-ocean/..%2f..%2fplugin.json"):
+    for p in ("/..%2f..%2fetc/passwd", "/%2e%2e/backend/app/main.py", "/frontend/../../backend/app/main.py", "/plugin-assets/theme-swapper/..%2f..%2fplugin.json"):
         r = client.get(p)
         assert r.status_code in (200, 404) and "FRONTEND_DIR" not in r.text and "root:" not in r.text, p
     from app import deploy
@@ -578,6 +578,25 @@ def test_gps_plugin(client, admin, viewer, tech):
     row = [x for x in client.get("/api/x/gps/devices", headers=viewer).json()["devices"] if x["id"] == did][0]
     assert row["fix"]["lat"] == 40.7 and row["has_token"] and not row["stolen"]
     assert len(client.get(f"/api/x/gps/devices/{did}/trail", headers=viewer).json()["trail"]) == 2
+    # on-device reporter: admin only, validated server address, installer served only to the token holder
+    pc = client.post("/api/devices", headers=admin, json={"name": "gps-pc", "address": "10.77.12.35", "os_family": "windows"}).json()["id"]
+    assert client.post(f"/api/x/gps/devices/{pc}/reporter", headers=tech, json={"server": "http://10.0.0.5:8787"}).status_code == 403
+    assert client.post(f"/api/x/gps/devices/{pc}/reporter", headers=admin, json={"server": "javascript:alert(1)"}).status_code == 400
+    assert client.post(f"/api/x/gps/devices/{pc}/reporter", headers=admin, json={"server": "http://10.0.0.5:8787/'; rm -rf /"}).status_code == 400
+    rep = client.post(f"/api/x/gps/devices/{pc}/reporter", headers=admin, json={"server": "http://10.0.0.5:8787"}).json()
+    assert rep["command"].startswith("irm ") and rep["token"] in rep["command"] and not rep["pushed"]
+    security._fail.clear()
+    assert client.get("/api/pub/gps/install?os=windows&server=http%3A%2F%2F10.0.0.5%3A8787").status_code == 401
+    inst = client.get("/api/pub/gps/install?os=windows&server=http%3A%2F%2F10.0.0.5%3A8787", headers={"X-Device-Token": rep["token"]})
+    assert inst.status_code == 200 and "Register-ScheduledTask" in inst.text and "lfsvc" in inst.text and rep["token"] not in inst.text
+    import base64, re as _re
+    payload = _re.search(r"FromBase64String\('([^']+)'\)", inst.text).group(1)
+    assert rep["token"] in base64.b64decode(payload).decode() and "LockWorkStation" in base64.b64decode(payload).decode()
+    lx = client.post("/api/devices", headers=admin, json={"name": "gps-lx", "address": "10.77.12.36", "os_family": "linux"}).json()["id"]
+    lt = client.post(f"/api/x/gps/devices/{lx}/reporter", headers=admin, json={"server": "https://itc.example.com"}).json()
+    assert lt["command"].startswith("curl ") and "| sudo sh" in lt["command"]
+    assert "geoclue" in client.get("/api/pub/gps/install?os=linux&server=https%3A%2F%2Fitc.example.com", headers={"X-Device-Token": lt["token"]}).text
+    assert client.get("/api/pub/gps/install?os=android&server=https%3A%2F%2Fitc.example.com", headers={"X-Device-Token": lt["token"]}).status_code == 400
     # anti-theft: the next report tells the device to lock
     assert client.post(f"/api/x/gps/devices/{did}/stolen", headers=tech, json={"stolen": True, "message": "Call 555"}).json()["stolen"]
     r = client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).json()
@@ -596,3 +615,122 @@ def test_gps_plugin(client, admin, viewer, tech):
     assert client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).status_code == 404
     assert client.get("/plugin-assets/gps/track.html").status_code == 404
     assert _img_hosts(client.get("/")) == []
+
+
+def test_theme_swapper_pack(client, admin):
+    import json, pathlib
+    root = pathlib.Path(__file__).resolve().parent.parent / "plugins" / "theme-swapper"
+    m = json.loads((root / "plugin.json").read_text())
+    fams = {}
+    for t in m["themes"]:
+        fams.setdefault(t["family"], set()).add(t["mode"])
+    assert len(fams) == 15 and all(v == {"light", "dark"} for v in fams.values())
+    css = (root / "themes.css").read_text()
+    assert all(f"[data-theme={t['id']}]" in css for t in m["themes"])
+    # the old plugin id still switches the pack on, and the light/dark preference is accepted
+    client.put("/api/plugins/theme-swapper/enabled", headers=admin, json={"enabled": True})
+    act = client.get("/api/plugins/active", headers=admin).json()
+    th = [t for p in act if p["id"] == "theme-swapper" for t in p["themes"]]
+    assert len(th) == 30 and th[0]["family"] and th[0]["mode"] in ("light", "dark")
+    assert client.put("/api/auth/prefs", headers=admin, json={"theme": "ocean", "mode": "dark"}).status_code == 200
+    assert client.put("/api/auth/prefs", headers=admin, json={"mode": "purple"}).status_code == 422
+    client.put("/api/plugins/theme-swapper/enabled", headers=admin, json={"enabled": False})
+
+
+def test_privilege_hint():
+    from app import actions
+    win, lin = {"os_family": "windows"}, {"os_family": "linux"}
+    assert "LocalAccountTokenFilterPolicy" in actions.privilege_hint(win, "Access is denied. (Exception from HRESULT: 0x80070005)")
+    assert "sudo" in actions.privilege_hint(lin, "sudo: a password is required")
+    assert actions.privilege_hint(lin, "all good") == ""
+    assert actions.ACTIONS["processes"]["root"] is False and actions.ACTIONS["install_updates"].get("root", True)
+
+
+def test_mobile_self_enrolment(client, admin, tech):
+    from app import security
+    assert client.post("/api/enroll/mobile-link", headers=tech, json={"server": "http://10.0.0.5:8787"}).status_code == 403
+    assert client.post("/api/enroll/mobile-link", headers=admin, json={"server": "http://10.0.0.5:8787/?x=1"}).status_code == 400
+    link = client.post("/api/enroll/mobile-link", headers=admin, json={"server": "https://itc.example.com", "hours": 1}).json()
+    assert link["url"].startswith("https://itc.example.com/mobile#mde_") and link["qr"].startswith("data:image/svg+xml")
+    tok = link["url"].split("#")[1]
+    security._fail.clear()
+    assert client.post("/api/enroll/mobile", json={"token": "mde_wrong_wrong", "name": "x", "platform": "android"}).status_code == 403
+    assert client.post("/api/enroll/mobile", json={"token": tok, "name": "Pat's <b>phone</b>", "platform": "windows"}).status_code == 422
+    r = client.post("/api/enroll/mobile", json={"token": tok, "name": "Pat's <b>phone</b>", "platform": "android"})
+    assert r.status_code == 200
+    body = r.json()
+    dev = client.get(f"/api/devices/{body['device_id']}", headers=admin).json()
+    assert dev["os_family"] == "android" and "<" not in dev["name"] and dev["status"] == "online"
+    c = client.post("/api/mobile/checkin", headers={"X-Device-Token": body["token"]}, json={"os_version": "14", "model": "Pixel 8", "manufacturer": ""})
+    assert c.status_code == 200
+    assert client.delete("/api/enroll/mobile-link", headers=admin).status_code == 200
+    security._fail.clear()
+    assert client.post("/api/enroll/mobile", json={"token": tok, "name": "late", "platform": "ios"}).status_code == 403
+    # phone page, manifest and service worker are public static files
+    assert "Connect this device" in client.get("/mobile").text
+    m = client.get("/manifest.webmanifest")
+    assert m.status_code == 200 and m.headers["content-type"].startswith("application/manifest+json")
+    assert client.get("/sw.js").status_code == 200
+
+
+def test_mobile_app_deployment(client, admin):
+    import time
+    from app import security
+    ph = client.post("/api/devices", headers=admin, json={"name": "dep-phone", "address": "", "os_family": "android"}).json()["id"]
+    tok = client.post(f"/api/devices/{ph}/mobile-token", headers=admin).json()["token"]
+    hdr = {"X-Device-Token": tok}
+    assert client.post("/api/packages", headers=admin, json={"name": "bad-play", "defs": {"android": {"type": "play", "name": "not a package"}}}).status_code in (400, 422)
+    assert client.post("/api/packages", headers=admin, json={"name": "bad-ipa", "defs": {"ios": {"type": "ipa", "bundle_id": "com.x.y"}}}).status_code in (400, 422)
+    p = client.post("/api/packages", headers=admin, json={"name": f"chat-{time.time_ns()}", "version": "1.2",
+                    "defs": {"android": {"type": "play", "name": "com.example.chat"}, "ios": {"type": "appstore", "name": "618783545"}}})
+    assert p.status_code == 200, p.text
+    pid = p.json()["id"]
+    d = client.post("/api/deployments", headers=admin, json={"package_id": pid, "device_ids": [ph], "action": "install"}).json()["id"]
+    for _ in range(50):
+        if client.get(f"/api/deployments/{d}", headers=admin).json()["status"] != "running":
+            break
+        time.sleep(.1)
+    run = client.get(f"/api/deployments/{d}", headers=admin).json()["runs"][0]
+    assert run["status"] == "success" and "Assigned" in run["output"]
+    security._fail.clear()
+    apps = client.get("/api/mobile/apps", headers=hdr).json()["apps"]
+    assert apps and apps[0]["kind"] == "play"
+    assert client.get("/api/mobile/apps").status_code == 401
+    o = client.post(f"/api/mobile/apps/{apps[0]['id']}/open", headers=hdr).json()
+    assert o["url"] == "https://play.google.com/store/apps/details?id=com.example.chat"
+    assert "Opened on the device" in client.get(f"/api/deployments/{d}", headers=admin).json()["runs"][0]["output"]
+    d2 = client.post("/api/deployments", headers=admin, json={"package_id": pid, "device_ids": [ph], "action": "uninstall"}).json()["id"]
+    time.sleep(.5)
+    assert client.get(f"/api/deployments/{d2}", headers=admin).json()["runs"][0]["status"] == "failed"
+
+
+def test_software_actions(client, admin, tech):
+    from app import actions, db
+    from app.errors import UserError
+    lx, win, mac = {"os_family": "linux"}, {"os_family": "windows"}, {"os_family": "macos"}
+    assert "apt-get remove -y htop" in actions.software_command(lx, "htop", "uninstall")
+    assert "--only-upgrade" in actions.software_command(lx, "htop", "update")
+    for bad in ("htop; rm -rf /", "$(id)", "a b"):
+        try:
+            actions.software_command(lx, bad, "uninstall")
+            assert False, bad
+        except UserError:
+            pass
+    assert "brew" in actions.software_command(mac, "brew:wget", "uninstall")
+    assert "rm -rf" in actions.software_command(mac, "Slack", "uninstall") and "/Applications/Slack.app" in actions.software_command(mac, "Slack", "uninstall")
+    try:
+        actions.software_command(mac, "../../etc", "uninstall"); assert False
+    except UserError:
+        pass
+    w = actions.software_command(win, "Bob's App", "uninstall")
+    assert "Bob''s App" in w and "msiexec.exe" in w
+    assert "winget upgrade --exact" in actions.software_command(win, "Git", "update")
+    # endpoint: admin only, and only for software that was inventoried
+    d = client.post("/api/devices", headers=admin, json={"name": "sw-lx", "address": "10.77.12.50", "os_family": "linux"}).json()["id"]
+    assert client.post(f"/api/devices/{d}/software/action", headers=tech, json={"name": "htop", "action": "uninstall"}).status_code == 403
+    assert client.post(f"/api/devices/{d}/software/action", headers=admin, json={"name": "htop", "action": "uninstall"}).status_code == 404
+    assert client.post(f"/api/devices/{d}/software/action", headers=admin, json={"name": "htop", "action": "explode"}).status_code == 422
+    db.insert("software", device_id=d, name="htop", version="3.0")
+    db.insert("findings", device_id=d, kind="vuln", ref="CVE-1", title="t", severity="high", package="htop", installed="3.0", fixed="3.2", status="open")
+    row = [r for r in client.get(f"/api/devices/{d}/software", headers=admin).json() if r["name"] == "htop"][0]
+    assert row["fix"] == "3.2"

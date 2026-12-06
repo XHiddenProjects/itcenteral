@@ -5,12 +5,20 @@ Location comes only from what a device reports (a phone or laptop opening the tr
 device lock itself the next time it reports and keeps its location trail coming; for devices ITCenteral can reach it also
 tries to lock the screen immediately. A lock is best-effort: it cannot stop someone who wipes or reinstalls the device.
 """
+import importlib.util
 import math
 import secrets
 import time
+from pathlib import Path
+from urllib.parse import quote
 
 from app import connectors, db, hooks, mobile, security
 from app.errors import UserError
+from app.plugins import Text
+
+_spec = importlib.util.spec_from_file_location("itcenteral_gps_reporter", Path(__file__).with_name("reporter.py"))
+reporter = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(reporter)
 
 KEEP = 500          # fixes kept per device
 PREFIX = "gpt_"
@@ -142,6 +150,54 @@ def register(api):
         return {"ok": True, "stolen": stolen, "lock": stolen, "message": row["message"] if stolen else "",
                 "interval": 15 if stolen else 60, "saved": saved}
 
+    def setup_reporter(ctx):
+        """Create a fresh token and give the admin ready-to-run install commands; optionally push the reporter to the device now."""
+        b = ctx["body"] or {}
+        d = _dev(ctx["params"]["id"])
+        server = str(b.get("server") or "").strip().rstrip("/")
+        tok = PREFIX + secrets.token_urlsafe(24)
+        try:
+            if d["os_family"] in ("android", "ios"):
+                reporter.check(server, tok)
+            else:
+                script = reporter.build(d["os_family"], server, tok)
+        except ValueError as e:
+            raise UserError(str(e))
+        _state(d["id"])
+        db.run("UPDATE gps_dev SET token_hash=? WHERE device_id=?", (mobile.hash_token(tok), d["id"]))
+        out = {"token": tok, "tracking_page": f"{server}/plugin-assets/gps/track.html#{tok}", "pushed": False, "output": ""}
+        if d["os_family"] not in ("android", "ios"):
+            url = f"{server}/api/pub/gps/install?os={d['os_family']}&server={quote(server, safe='')}"
+            out["command"] = (f"irm -Headers @{{'X-Device-Token'='{tok}'}} '{url}' | iex" if d["os_family"] == "windows"
+                              else f"curl -fsS -H 'X-Device-Token: {tok}' '{url}' | sudo sh")
+            if b.get("push"):
+                try:
+                    full = db.one("SELECT * FROM devices WHERE id=?", (d["id"],))
+                    r = connectors.connect(full).run(script, timeout=120, sudo=True)
+                    out["pushed"] = r.ok
+                    out["output"] = ((r.out or "") + (r.err or "")).strip()[-800:]
+                except Exception as e:  # noqa: BLE001
+                    out["output"] = "Could not reach the device: " + str(e)[:200]
+        db.audit(ctx["user"]["username"], "gps_reporter", d["name"], "pushed" if out["pushed"] else "", ctx["ip"])
+        return out
+
+    def install_script(ctx):
+        key = "gps:" + ctx["ip"]
+        security.throttle_check(key)
+        tok = ctx["headers"].get("x-device-token", "")
+        row = db.one("SELECT device_id FROM gps_dev WHERE token_hash=?", (mobile.hash_token(tok),)) if tok.startswith(PREFIX) else None
+        if not row:
+            security.throttle_fail(key)
+            from fastapi import HTTPException
+            raise HTTPException(401, "Invalid device token")
+        q = ctx["query"]
+        try:
+            return Text(reporter.build(q.get("os", ""), q.get("server", ""), tok))
+        except ValueError as e:
+            raise UserError(str(e))
+
+    api.route("POST", "devices/{id}/reporter", setup_reporter, "admin")
+    api.route("GET", "install", install_script, "public")
     api.route("GET", "devices", listing, "viewer")
     api.route("GET", "devices/{id}/trail", trail, "viewer")
     api.route("POST", "devices/{id}/location", set_location, "technician")

@@ -33,15 +33,15 @@ def _int(v, lo, hi, default):
 
 # action id -> dict(title, role, os -> builder(params)->command, params, danger)
 ACTIONS: dict[str, dict] = {
-    "services": {"title": "List services", "role": "viewer", "params": [],
+    "services": {"root": False, "title": "List services", "role": "viewer", "params": [],
                  "windows": lambda p: "Get-Service | Sort-Object Status,Name | Select Name,DisplayName,Status,StartType | Format-Table -Auto | Out-String -Width 200",
                  "linux": lambda p: "systemctl list-units --type=service --all --no-pager --plain | head -300",
                  "macos": lambda p: "launchctl list | head -300"},
-    "processes": {"title": "Top processes", "role": "viewer", "params": [],
+    "processes": {"root": False, "title": "Top processes", "role": "viewer", "params": [],
                   "windows": lambda p: "Get-Process | Sort-Object CPU -Desc | Select -First 30 Name,Id,CPU,@{n='MB';e={[int]($_.WS/1MB)}} | Format-Table -Auto | Out-String",
                   "linux": lambda p: "ps aux --sort=-%cpu | head -31",
                   "macos": lambda p: "ps aux -r | head -31"},
-    "disk": {"title": "Disk usage", "role": "viewer", "params": [],
+    "disk": {"root": False, "title": "Disk usage", "role": "viewer", "params": [],
              "windows": lambda p: "Get-PSDrive -PSProvider FileSystem | Select Name,@{n='UsedGB';e={[math]::Round($_.Used/1GB,1)}},@{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}} | Format-Table -Auto | Out-String",
              "linux": lambda p: "df -hT -x tmpfs -x devtmpfs",
              "macos": lambda p: "df -h"},
@@ -66,13 +66,42 @@ ACTIONS: dict[str, dict] = {
                      "linux": lambda p: f"kill -TERM {_int(p.get('pid'), 2, 4194304, 0)}",
                      "macos": lambda p: f"kill -TERM {_int(p.get('pid'), 2, 4194304, 0)}"},
     "install_updates": {"title": "Install OS updates", "role": "admin", "params": [], "danger": True, "timeout": 1800,
-                        "windows": lambda p: r"""$ProgressPreference='SilentlyContinue'
-$s=New-Object -ComObject Microsoft.Update.Session; $se=$s.CreateUpdateSearcher(); $r=$se.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
-if($r.Updates.Count -eq 0){'No updates pending';exit 0}
-$c=New-Object -ComObject Microsoft.Update.UpdateColl; $r.Updates | % { if(-not $_.InstallationBehavior.CanRequestUserInput){[void]$c.Add($_)} }
-$d=$s.CreateUpdateDownloader(); $d.Updates=$c; [void]$d.Download()
-$i=$s.CreateUpdateInstaller(); $i.Updates=$c; $res=$i.Install()
-"Installed $($c.Count) update(s). ResultCode=$($res.ResultCode) RebootRequired=$($res.RebootRequired)"
+                        # The Windows Update Agent COM API refuses to download/install from a remote (WinRM/SSH) session with
+                        # E_ACCESSDENIED, whatever the account. Microsoft's supported route is to run it locally, so the
+                        # work runs in a one-shot scheduled task as SYSTEM and this session just waits for it and prints its log.
+                        "windows": lambda p: r"""$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+$dir=Join-Path $env:ProgramData 'ITCenteral'; New-Item -Force -ItemType Directory $dir | Out-Null
+$log=Join-Path $dir 'wu.log'; $done=Join-Path $dir 'wu.done'; $ps1=Join-Path $dir 'wu.ps1'; $name='ITCenteral-InstallUpdates'
+Remove-Item $log,$done -ErrorAction SilentlyContinue
+@'
+$ProgressPreference='SilentlyContinue'
+$dir=Join-Path $env:ProgramData 'ITCenteral'; $log=Join-Path $dir 'wu.log'
+try {
+  $s=New-Object -ComObject Microsoft.Update.Session; $se=$s.CreateUpdateSearcher()
+  $r=$se.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+  if($r.Updates.Count -eq 0){ 'No updates pending' | Out-File $log -Encoding utf8 }
+  else {
+    $c=New-Object -ComObject Microsoft.Update.UpdateColl
+    $r.Updates | ForEach-Object { if(-not $_.InstallationBehavior.CanRequestUserInput){[void]$c.Add($_)} }
+    $d=$s.CreateUpdateDownloader(); $d.Updates=$c; [void]$d.Download()
+    $i=$s.CreateUpdateInstaller(); $i.Updates=$c; $res=$i.Install()
+    $codes=@{0='NotStarted';1='InProgress';2='Succeeded';3='SucceededWithErrors';4='Failed';5='Aborted'}
+    "Installed $($c.Count) update(s). Result=$($codes[[int]$res.ResultCode]) RebootRequired=$($res.RebootRequired)" | Out-File $log -Encoding utf8
+    for($n=0;$n -lt $c.Count;$n++){ "  - $($c.Item($n).Title)" | Out-File $log -Append -Encoding utf8 }
+  }
+} catch { "Failed: $($_.Exception.Message)" | Out-File $log -Encoding utf8 }
+New-Item -ItemType File (Join-Path $dir 'wu.done') -Force | Out-Null
+'@ | Set-Content -Path $ps1 -Encoding UTF8
+try {
+  $act=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ps1`""
+  $pri=New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+  Register-ScheduledTask -TaskName $name -Action $act -Principal $pri -Force | Out-Null
+  Start-ScheduledTask -TaskName $name
+} catch { "Could not start the update task. The account used for this device needs local administrator rights. $($_.Exception.Message)"; exit 1 }
+$limit=(Get-Date).AddMinutes(28)
+while(-not (Test-Path $done) -and (Get-Date) -lt $limit){ Start-Sleep -Seconds 5 }
+if(Test-Path $done){ Get-Content $log } else { 'Still running in the background (task ITCenteral-InstallUpdates). Check again later.' }
+if(Test-Path $done){ Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue; Remove-Item $ps1,$done -ErrorAction SilentlyContinue }
 """,
                         "linux": lambda p: "if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confold upgrade; elif command -v dnf >/dev/null; then dnf -y upgrade; elif command -v zypper >/dev/null; then zypper -n update; elif command -v apk >/dev/null; then apk upgrade; fi",
                         "macos": lambda p: "softwareupdate -i -a --no-scan 2>&1 || softwareupdate -i -a 2>&1"},
@@ -90,7 +119,7 @@ $i=$s.CreateUpdateInstaller(); $i.Updates=$c; $res=$i.Install()
     "lock_screen": {"title": "Sleep display / lock", "role": "technician", "params": [],
                     "windows": lambda p: "rundll32.exe user32.dll,LockWorkStation; 'Lock requested (affects interactive session only)'",
                     "linux": lambda p: "loginctl lock-sessions", "macos": lambda p: "pmset displaysleepnow"},
-    "users": {"title": "Local users & admins", "role": "viewer", "params": [],
+    "users": {"root": False, "title": "Local users & admins", "role": "viewer", "params": [],
               "windows": lambda p: "Get-LocalUser | Select Name,Enabled,LastLogon | Format-Table -Auto | Out-String; 'Administrators:'; Get-LocalGroupMember Administrators | Select Name | Format-Table | Out-String",
               "linux": lambda p: "awk -F: '$3>=1000||$3==0{print $1\":\"$3\":\"$7}' /etc/passwd; echo; getent group sudo wheel",
               "macos": lambda p: "dscl . list /Users | grep -v '^_'; dscl . -read /Groups/admin GroupMembership"},
@@ -123,7 +152,7 @@ def execute(device: dict, action: str, params: dict) -> connectors.Result:
     cmd, spec = build(action, device["os_family"], params)
     c = connectors.connect(device)
     try:
-        return c.run(cmd, timeout=spec.get("timeout", 120), sudo=True)
+        return c.run(cmd, timeout=spec.get("timeout", 120), sudo=spec.get("root", True))  # read-only actions run unprivileged
     finally:
         c.close()
 
@@ -147,3 +176,58 @@ def remediate(device: dict, check_id: str) -> connectors.Result:
         return c.run(cmd, timeout=120, sudo=True)
     finally:
         c.close()
+
+
+_DENIED = re.compile(r"access is denied|unauthorizedaccess|permission denied|operation not permitted|a password is required|not in the sudoers|must be root|requires root", re.I)
+
+
+def privilege_hint(device: dict, output: str) -> str:
+    """A plain-language next step when a command failed because the saved account lacks rights."""
+    if not _DENIED.search(output or ""):
+        return ""
+    if device["os_family"] == "windows":
+        return ("The account saved for this device is not allowed to do this. Use a local administrator or domain admin. "
+                "For a local (non-domain) account that is an administrator, also set LocalAccountTokenFilterPolicy=1 "
+                "(HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System) so remote sessions are not stripped of admin rights.")
+    return "The account saved for this device is not allowed to do this. Use root, or an account with passwordless sudo (or save its sudo password on the credential)."
+
+
+# ------------------------------------------------------------------ software uninstall / update from the device page
+_APP_NAME = re.compile(r"^[^\x00-\x1f]{1,200}$")
+
+
+def software_command(device: dict, name: str, action: str) -> str:
+    """Command that uninstalls or updates one program that ITCenteral already inventoried on the device."""
+    if action not in ("uninstall", "update"):
+        raise UserError("Unknown action")
+    if not _APP_NAME.match(name):
+        raise UserError("Unsupported software name")
+    fam = device["os_family"]
+    verb = {"uninstall": "uninstall", "update": "update"}[action]
+    if fam == "linux":
+        from . import deploy
+        if not deploy.PKG_RE.match(name):
+            raise UserError("This entry is not a package-manager package, so it cannot be changed from here")
+        return deploy.build_command("linux", {"type": "pkg", "name": name}, verb)
+    if fam == "macos":
+        from . import deploy
+        if name.startswith("brew:"):
+            return deploy.build_command("macos", {"type": "brew", "name": name[5:]}, verb)
+        if action == "update":
+            raise UserError("Updates for this Mac app come from the App Store or the app itself. Homebrew apps can be updated here.")
+        if not re.match(r"^[A-Za-z0-9 ._+\-]{1,80}$", name):
+            raise UserError("Unsupported app name")
+        q = shlex.quote(f"/Applications/{name}.app")
+        return f"[ -d {q} ] || {{ echo 'Not found in /Applications'; exit 4; }}; rm -rf {q} && echo 'Removed {name}.app'"
+    if fam == "windows":
+        n = name.replace("'", "''")
+        if action == "update":
+            return (f"$n='{n}'; if(-not (Get-Command winget -ErrorAction SilentlyContinue)){{'winget is not available on this device, so it cannot be updated from here. Update it with its own updater or deploy a newer installer.'; exit 5}}; "
+                    "winget upgrade --exact --name $n --silent --accept-source-agreements --accept-package-agreements")
+        return (f"$n='{n}'; $keys='HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'; "
+                "$a=Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $n } | Select-Object -First 1; "
+                "if(-not $a){'Not found in the installed programs list (it may be installed per user, or already removed).'; exit 4}; "
+                "if($a.PSChildName -match '^\\{[0-9A-Fa-f-]{36}\\}$'){ $p=Start-Process msiexec.exe -ArgumentList '/x',$a.PSChildName,'/qn','/norestart' -Wait -PassThru; exit $p.ExitCode } "
+                "elseif($a.QuietUninstallString){ $p=Start-Process cmd.exe -ArgumentList '/c',$a.QuietUninstallString -Wait -PassThru; exit $p.ExitCode } "
+                "else {'This program has no silent uninstaller. Remove it in Settings > Apps on the device, or deploy a script package.'; exit 5}")
+    raise UserError("Unsupported device type")

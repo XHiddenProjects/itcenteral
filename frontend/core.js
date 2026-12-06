@@ -394,7 +394,10 @@ const mix = (hex, to, t) => '#' + [1, 3, 5].map(i => Math.round(parseInt(hex.sli
 OD.applyPrefs = (p = OD.prefs) => {
   OD.prefs = p; const root = document.documentElement;
   let t = p.theme || 'system';
-  if (t === 'system') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
+  if (t === 'system') t = sysDark ? 'dark' : 'light';
+  const fam = OD.themes.filter(x => x.family === t); // a theme family (Theme swapper) resolves to its light or dark version
+  if (fam.length) { const mode = p.mode === 'light' || p.mode === 'dark' ? p.mode : (sysDark ? 'dark' : 'light'); t = (fam.find(x => x.mode === mode) || fam[0]).id; }
   if (!OD.BUILTIN_THEMES.some(x => x[0] === t) && !OD.themes.some(x => x.id === t)) t = 'light';
   root.dataset.theme = t;
   root.dataset.density = p.density || 'comfortable'; root.dataset.font = p.font || 'normal';
@@ -428,7 +431,9 @@ OD.savePrefs = async patch => { const p = { ...OD.prefs, ...patch }; OD.applyPre
 try { OD.prefs = JSON.parse(localStorage.getItem('od_prefs') || '{}') || {}; } catch (e) { OD.prefs = {}; }
 OD.applyPrefs();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if ((OD.prefs.theme || 'system') === 'system') OD.applyPrefs(); });
-OD.themeList = () => [...OD.BUILTIN_THEMES.map(([id, name, dark]) => ({ id, name, dark })), ...OD.themes];
+OD.themeList = () => [...OD.BUILTIN_THEMES.map(([id, name, dark]) => ({ id, name, dark })), ...OD.themes.filter(x => !x.family)];
+/* theme families from plugins: [{ id, name }] */
+OD.themeFamilies = () => { const seen = new Map(); OD.themes.forEach(x => { if (x.family && !seen.has(x.family)) seen.set(x.family, { id: x.family, name: x.name }); }); return [...seen.values()]; };
 
 /* ---------- plugin API (window.ITC) ---------- */
 window.ITC = Object.freeze({

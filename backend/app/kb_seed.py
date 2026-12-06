@@ -6,6 +6,8 @@ ARTICLES = [
 
 ITCenteral is an **agentless** IT operations console. It does not install anything on the computers it manages: it connects to them with the remote-management tools they already have (**WinRM** on Windows, **SSH** on Linux and macOS) and collects information on demand. Phones and tablets (Android and iOS) check in on their own.
 
+![The dashboard](/kb/dashboard.png)
+
 ## The main areas
 
 | Area | What it is for |
@@ -30,7 +32,10 @@ ITCenteral is an **agentless** IT operations console. It does not install anythi
 4. Turn on **Live discovery** (Settings) so new machines appear by themselves.
 5. Read *Connecting a Windows computer*, *Connecting Linux and macOS* and *Phones and tablets*.
 
-Press **Ctrl+K** anywhere to search pages and devices."""),
+> [!TIP]
+> Press **Ctrl+K** anywhere to search pages and devices.
+
+Open **Settings, My account, Appearance** to pick a look from the **Theme swapper**: 15 themes, each with a light and a dark version."""),
 
     ("Roles and who can do what", "start,security,accounts", """# Roles
 
@@ -61,11 +66,22 @@ On a domain, use a certificate from your own certificate authority and push the 
 
 ## 2. Add the credential
 
+![Adding a credential](/kb/credentials.png)
+
+
 Settings, Credentials, **Add credential**: type *Windows*, a dedicated administrator account (local or domain). Do not reuse a person's own account.
 
 ## 3. Add the device
 
+![The Add device form: 1 name, 2 address, 3 credential, 4 protocol, 5 operating system](/kb/add-device-windows.png)
+
+Fill in the numbered fields: **1** a name, **2** the address, **3** the credential, **4** the protocol and **5** the operating system.
+
+
 Devices, **Add device**: operating system *Windows*, the IP address or name, protocol **winrm-https**, and the credential. Press **Test connection**, then **Scan**.
+
+> [!NOTE]
+> Reading information and installing Windows updates need different rights. Updates run as a one-time **SYSTEM** task on the computer, because Windows blocks the update service for remote sessions (the *E_ACCESSDENIED* error). The device page tells you if the account lacks the rights.
 
 ## If it fails
 
@@ -81,6 +97,8 @@ ITCenteral uses **SSH** (port 22).
 
 ## Linux
 
+![Adding a Linux device](/kb/add-device-linux.png)
+
 1. Make sure the SSH server is running (`sudo systemctl enable --now ssh` or `sshd`).
 2. Create a dedicated user with sudo rights, and prefer **key** authentication.
 3. In ITCenteral add a credential of type *SSH key* or *Password*, then add the device with protocol **ssh**.
@@ -95,7 +113,8 @@ The first time ITCenteral connects it **pins the device's SSH host key**. If the
 
 ## Privileged reads
 
-Tick **Use sudo** on the device when reading some information needs root. The account must be able to run those commands without a password prompt.
+> [!NOTE]
+> ITCenteral asks for root only for actions that need it (updates, service control). Read-only views use the plain account. Tick **Use sudo** on the device when reading some information needs root. The account must be able to run those commands without a password prompt.
 
 ## Troubleshooting
 
@@ -108,6 +127,24 @@ Tick **Use sudo** on the device when reading some information needs root. The ac
     ("Phones and tablets (Android and iOS)", "mdm,android,ios,mobile", """# Phones and tablets
 
 Mobile devices cannot be reached from outside, so they **check in** with ITCenteral.
+
+## The easy way: a link or QR code
+
+![Connect a phone](/kb/connect-phone.png)
+
+1. Devices, **Connect a phone**.
+2. Choose *Android* or *iOS* and give the phone a name.
+3. Scan the **QR code** with the phone, or send it the link.
+4. On **iOS** install the downloaded profile (Settings, Profile Downloaded). On **Android** open the page and choose *Install app* / *Add to Home screen*.
+
+The phone adds itself as a device and starts checking in. Links expire and work once per phone.
+
+> [!TIP]
+> Use HTTPS on the server (Settings, Server): phones and the install prompts require it.
+
+Software can be deployed to phones too: give a package an **Android** or **iOS** entry (store link, APK or IPA) and the phone page lists it under *Apps*.
+
+## The manual way
 
 1. Devices, **Add device**: choose *Android* or *iOS*. No address is needed.
 2. Open the device and press **Create check-in token**. It is shown once.
@@ -123,7 +160,10 @@ curl -X POST https://YOUR-SERVER/api/mobile/checkin \\
 
 ITCenteral judges the reported status against the minimum versions set under **Settings, Mobile** and checks for: screen lock, storage encryption, root or jailbreak, a recent security patch (Android), and more. A rooted or jailbroken phone always fails.
 
-Find results under **Compliance & MDM**, filtered by platform."""),
+Find results under **Compliance & MDM**, filtered by platform.
+
+> [!WARNING]
+> A phone can only share its location while the ITCenteral page is open on it. Always-on tracking needs a management app from your MDM provider."""),
 
     ("Finding computers automatically", "discovery,network,enrolment", """# Finding computers automatically
 
@@ -135,6 +175,8 @@ Hosts are shown by their computer name only (no domain suffix).
 
 ## Self-enrolment
 
+![Enrolment](/kb/enrolment.png)
+
 A computer can add itself. Settings, Live discovery, **Create enrolment token**, then run the command shown for Linux, macOS or Windows on the machine. The address and token are already filled in. Rotate the token to stop old commands working.
 
 ## Unmanaged hosts
@@ -144,6 +186,9 @@ A host that was discovered but has no device is **unmanaged**. Deleting a device
     ("Scans, vulnerabilities and compliance", "scan,vulnerabilities,compliance", """# Scans, vulnerabilities and compliance
 
 ## Scanning a device
+
+![A device page](/kb/device-overview.png)
+
 
 Open Devices, pick a device, press **Scan**. ITCenteral connects, reads the operating system, software, patches and security settings, and stores the result. Scans also run on the schedule under **Jobs & tasks**.
 
@@ -157,6 +202,12 @@ If a scan fails, the device shows why: a plain-English message, a hint, and a sh
 | E-PARSE | The device answered with something unexpected. |
 | E-DB | A problem with the ITCenteral database. |
 | E-INTERNAL | An unexpected bug. Send the reference to your administrator. |
+
+## Software on a device
+
+![The Software tab](/kb/device-software.png)
+
+The **Software** tab lists what is installed. Press **Update** (shown when an update exists) or **Uninstall** on a row, then confirm. Only admins can do this, and it is written to the audit log.
 
 ## Vulnerabilities
 
@@ -172,10 +223,17 @@ Deployment installs or removes a package on many devices at once.
 
 ## Create a package
 
+![The deployment page](/kb/deployment.png)
+
+![The new package form](/kb/new-package.png)
+
+
 Deployment, **Add package**. For each operating system choose where the installer comes from:
 
 - **From a URL**: give the download address and its **SHA-256** hash. The device checks the hash before installing.
 - **Upload a file**: choose an installer (`.msi`, `.exe`, `.pkg`, `.deb` or `.rpm`). ITCenteral stores it and works out the hash itself.
+
+Packages can also target **Android** and **iOS**. Give an Android package a store link or APK and an iOS package a store link, a web-clip or a signed IPA (iOS needs HTTPS to install an IPA).
 
 Add installer arguments if needed (for example `/qn` for a silent MSI install).
 
@@ -192,6 +250,8 @@ Pick the package, choose **Install** or **Uninstall**, select devices and start.
 
 Create tickets under **Helpdesk, Tickets**. Assignee and requester fields suggest people as you type. Write the description in Markdown: headings, lists and code blocks work, and code is colour-highlighted when you name a language (for example <code>```bash</code>).
 
+![The helpdesk](/kb/helpdesk.png)
+
 ## The public request portal
 
 Turn it on in Settings, then give staff the address `/portal`. People fill in name, email, subject and details; an invalid email address is rejected before anything is sent. Submissions are rate limited and appear as tickets in the *portal* category.
@@ -204,6 +264,8 @@ Write short, searchable articles here, with tags. Technicians can add and edit; 
 
 Documentation is your team's wiki. Make a **space** for each topic (for example *Runbooks*) and add pages inside it.
 
+![The documentation page](/kb/docs.png)
+
 ## Three editors
 
 | Editor | Best for |
@@ -211,6 +273,11 @@ Documentation is your team's wiki. Make a **space** for each topic (for example 
 | **Markdown** | Writing quickly, with a live preview. |
 | **Blocks** | Notion-style editing: move, duplicate and change block types. |
 | **Diagram** | Mermaid flowcharts, sequence diagrams and more. |
+
+Press the **Copy** button on any code block to copy it. Quote blocks starting with `> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` become coloured alert boxes.
+
+> [!NOTE]
+> Like this one.
 
 Code blocks are highlighted for shell, PowerShell, Python, JavaScript, JSON, YAML, SQL, HTML, CSS and more.
 
@@ -223,6 +290,8 @@ A space or page can have a password. It keeps people out of the app's views, sea
 Publish a space to make it readable by **anyone who can reach your server** at `/docs/space-name`, without signing in. Password-protected pages are never published. Unpublish at any time."""),
 
     ("Accounts, MFA and API keys", "security,mfa,accounts,api", """# Accounts, MFA and API keys
+
+![My account](/kb/account.png)
 
 ## Two-step verification (MFA)
 
@@ -255,6 +324,8 @@ Settings, **Server** controls the listen address, port, sign-in length, workers,
 
 Changes apply after a restart (the page offers a button). If a value is locked, an **environment variable** is overriding it: the page names the variable.
 
+![Server settings](/kb/settings-server.png)
+
 ## HTTPS in one click
 
 Press **Generate self-signed certificate**. The form is filled in with this computer's names and addresses; press Generate, then **Save** and restart. Browsers warn about self-signed certificates until the certificate is trusted on each computer; use **Download certificate** to install it. For a production setup use a certificate from your own CA or a public one, or put a TLS reverse proxy in front.
@@ -267,9 +338,11 @@ Back up the **data folder** (database, `vault.key`, `jwt.key`, uploads, plugins)
 
 ## Plugins
 
+![The plugins page](/kb/plugins.png)
+
 Settings, **Plugins** lists add-ons. A plugin can add colour themes, pages and form checks, and (if allowed) server-side code. Only install plugins you trust: server-side plugins run with the server's full privileges.
 
-Built in: *Ocean* (a theme), *Hello page* (an example), *Python audit log*, and **GPS** (device locations on a map, live updates and an anti-theft lock).
+Built in: *Theme swapper* (15 themes, each with light and dark versions), *Hello page* (an example), *Python audit log*, and **GPS** (device locations on a map, live updates and an anti-theft lock).
 
 Developers: see `docs/PLUGINS.md` in the repository.
 
@@ -311,6 +384,10 @@ def install(author: str = "system") -> int:
     n = 0
     for title, tags, body in ARTICLES:
         if title in have:
+            # refresh starter articles nobody has edited (author is still "system" and never saved since creation)
+            row = db.one("SELECT id, author, created, updated, body FROM kb WHERE title=?", (title,))
+            if row and row["author"] == "system" and row["updated"] == row["created"] and row["body"] != body:
+                db.update("kb", row["id"], body=body, tags=tags)
             continue
         t = __import__("time").time()
         db.insert("kb", title=title, body=body, tags=tags, author=author, created=t, updated=t)

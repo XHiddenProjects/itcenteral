@@ -70,7 +70,8 @@ OD.acts.menu = () => {
 };
 OD.acts.theme = () => {
   const dark = getComputedStyle(document.documentElement).colorScheme.includes('dark');
-  OD.savePrefs({ theme: dark ? 'light' : 'dark' });
+  if (OD.themeFamilies().some(f => f.id === OD.prefs.theme)) OD.savePrefs({ mode: dark ? 'light' : 'dark' }); // stay in the chosen family
+  else OD.savePrefs({ theme: dark ? 'light' : 'dark' });
 };
 OD.acts.logout = () => { OD.setToken(null); OD.stopLive(); OD.me = null; boot(); };
 OD.onLogout = () => { OD.stopLive(); OD.me = null; boot(); };
@@ -103,9 +104,9 @@ document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.ke
 async function loadPlugins() {
   let list = []; try { list = await api('/plugins/active'); } catch (e) { return; }
   const add = (tag, attrs) => new Promise(res => { const el = Object.assign(document.createElement(tag), attrs, { onload: res, onerror: res }); document.head.appendChild(el); });
-  OD.themes = [];
+  OD.themes = []; const loaded = new Set();
   for (const p of list) {
-    for (const t of p.themes) { OD.themes.push({ id: t.id, name: t.name, dark: t.dark, plugin: p.id }); await add('link', { rel: 'stylesheet', href: t.css }); }
+    for (const t of p.themes) { OD.themes.push({ id: t.id, name: t.name, dark: t.dark, family: t.family || null, mode: t.mode || null, plugin: p.id }); if (!loaded.has(t.css)) { loaded.add(t.css); await add('link', { rel: 'stylesheet', href: t.css }); } }
     for (const s of p.styles) await add('link', { rel: 'stylesheet', href: s });
   }
   for (const p of list) for (const s of p.scripts) await add('script', { src: s, defer: true });

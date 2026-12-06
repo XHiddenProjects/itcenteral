@@ -76,7 +76,7 @@
       ${f ? `<dl class="gps-kv"><dt>Position</dt><dd>${coord(f)}</dd><dt>Accuracy</dt><dd>${f.acc ? '±' + Math.round(f.acc) + ' m' : 'unknown'}</dd><dt>Source</dt><dd>${esc(f.source)}</dd><dt>Updated</dt><dd>${ago(f.ts)}</dd></dl>` : '<p class="muted">No location yet.</p>'}
       ${d.stolen ? `<p class="gps-alert" role="status">Marked stolen ${ago(d.stolen_at)}. The device locks itself each time it reports.${d.message ? ' Message: ' + esc(d.message) : ''}</p>` : ''}
       <div class="gps-actions">
-        <button class="btn sm" data-g="setup">Connect device</button>
+        <button class="btn sm" data-g="setup">Connect / install reporter</button>
         <button class="btn sm" data-g="set">Set location</button>
         ${!ITC.can('technician') ? '' : d.stolen ? '<button class="btn sm primary" data-g="recover">Mark recovered</button>' : '<button class="btn sm danger" data-g="stolen">Mark stolen…</button>'}
       </div>`;
@@ -127,18 +127,40 @@
   }
 
   const siteOrigin = location.origin;
+  const codeBox = t => `<div class="cb"><button type="button" class="cb-copy" data-copy-code aria-label="Copy to clipboard">Copy</button><pre><code>${esc(t)}</code></pre></div>`;
   async function setup(d) {
-    const r = await ITC.api(`/x/gps/devices/${d.id}/token`, { method: 'POST', body: {} });
-    const page = `${siteOrigin}/plugin-assets/gps/track.html#${r.token}`;
-    const curl = `curl -fsS -X POST ${siteOrigin}/api/pub/gps/report -H "X-Device-Token: ${r.token}" -H "Content-Type: application/json" -d '{"lat":LATITUDE,"lon":LONGITUDE}'`;
-    ITC.modal({
-      title: 'Connect ' + d.name, wide: true, footer: true, cancel: 'Done',
-      body: `<p class="muted">This token is shown once and lets a device report its own location. Creating a new one replaces the old.</p>
-        <label class="lbl">Tracking page — open it on the phone or laptop and allow location access</label><input readonly value="${esc(page)}" data-copy>
-        <p class="muted">The token sits after the “#”, so it is never sent to a web server in the address. Keep the page open (or add it to the home screen) for live updates.</p>
-        <label class="lbl">Or report from a script or MDM</label><textarea readonly rows="3" data-copy>${esc(curl)}</textarea>
-        <p class="muted">The reply says whether the device was marked stolen (<code>"lock": true</code>); a script should lock the screen when it sees that.</p>`,
-    }).el.addEventListener('focusin', e => { if (e.target.matches('[data-copy]')) e.target.select(); });
+    const mobile = d.os_family === 'android' || d.os_family === 'ios';
+    let urls = [];
+    try { urls = (await ITC.api('/enroll/urls')).urls || []; } catch (e) { /* not an administrator: fall back to this page's address */ }
+    const guess = urls[0] || location.origin;
+    const m = ITC.modal({
+      title: 'Connect ' + d.name, wide: true, ok: 'Generate', cancel: 'Close',
+      body: `<p class="muted">${mobile ? 'Phones and tablets only allow background location from an installed app or your MDM, so this shares location while the tracking page is open.' : 'This installs a small background reporter on the device. It reads the device’s own location service, turns that service on, keeps reporting even when nobody is signed in to ITCenteral, and locks the device when it is marked stolen.'}</p>
+        ${ITC.field('Server address the device will use', 'server', { req: true, v: 'required', value: guess, ph: 'http://192.168.1.10:8787' })}
+        <p class="muted">Use an address the device can reach from wherever it might be. A stolen laptop on another network needs a public address (or a VPN).</p>
+        ${mobile || !ITC.can('admin') ? '' : '<label class="chk"><input type="checkbox" name="push"> Also install it now over the device’s existing connection</label>'}
+        <div data-out></div>`,
+      onOk: async ov => {
+        const server = ov.querySelector('[name=server]').value.trim();
+        const push = !!(ov.querySelector('[name=push]') || {}).checked;
+        const r = await ITC.api(`/x/gps/devices/${d.id}/reporter`, { method: 'POST', body: { server, push } });
+        const out = ov.querySelector('[data-out]');
+        const win = d.os_family === 'windows';
+        out.innerHTML = `<hr><p><strong>Token</strong> (shown once; creating a new one replaces it)</p>${codeBox(r.token)}
+          ${mobile ? `<p><strong>Tracking page</strong> — open it on the phone and allow location access. Keep it open for live updates.</p>${codeBox(r.tracking_page)}
+            <p class="muted">The token sits after the “#”, so it is not sent to a web server in the address. Location needs HTTPS (or localhost).</p>`
+          : `${r.pushed ? `<p class="gps-ok" role="status">Installed on the device. ${esc(r.output)}</p>` : r.output ? `<p class="gps-alert" role="status">${esc(r.output)}</p>` : ''}
+            <p><strong>${win ? 'Run in an elevated PowerShell on the device' : 'Run on the device'}</strong></p>${codeBox(r.command)}
+            <p class="muted">This downloads the installer from your server (the token is sent in a header, not the address) and sets up the reporter and the location service.</p>`}
+          <p><strong>Report from your own script or MDM</strong></p>
+          ${codeBox(win ? `Invoke-RestMethod -Method Post -Uri '${server}/api/pub/gps/report' -Headers @{ 'X-Device-Token' = '${r.token}' } -ContentType 'application/json' -Body '{"lat":51.5072,"lon":-0.1276}'`
+            : `curl -fsS -X POST '${server}/api/pub/gps/report' -H 'X-Device-Token: ${r.token}' -H 'Content-Type: application/json' -d '{"lat":51.5072,"lon":-0.1276}'`)}
+          <p class="muted">Replace the example numbers with the real latitude and longitude. The reply includes <code>"lock": true</code> when the device is marked stolen. Leave out lat/lon to just check in.</p>`;
+        await load();
+        return false; // keep the dialog open to show the commands
+      },
+    });
+    return m;
   }
   function setLocation(d) {
     ITC.modal({

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import config, db, hooks, live, logsetup, mobile, names, plugins, security, tlsgen, updater
+from . import config, db, deploy, hooks, live, logsetup, mobile, names, plugins, security, tlsgen, updater
 from .config import FROZEN
 from .deps import dev_or_404, log, now
 from .security import current_user, require
@@ -278,7 +278,11 @@ async def _plugin_call(pid: str, rest: str, request: Request, public: bool):
     ctx = {"user": user, "params": params, "query": dict(request.query_params), "body": body,
            "headers": request.headers, "ip": request.client.host if request.client else "?"}
     import asyncio
-    return await asyncio.to_thread(handler, ctx)
+    out = await asyncio.to_thread(handler, ctx)
+    if isinstance(out, plugins.Text):
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse(str(out), headers={"Cache-Control": "no-store"})
+    return out
 
 
 @router.api_route("/x/{pid}/{rest:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
@@ -431,6 +435,125 @@ def save_mobile_settings(body: MobileSettings, user: dict = Depends(require("adm
     db.set_setting("mobile_patch_days", body.patch_days)
     log(user, "mobile_settings")
     return {"ok": True}
+
+
+class MobileLinkIn(BaseModel):
+    server: str
+    hours: int = Field(24, ge=1, le=168)
+
+
+@router.post("/enroll/mobile-link")
+def mobile_link(body: MobileLinkIn, user: dict = Depends(require("admin"))):
+    """A link (and QR code) a phone opens to enrol itself. Valid for a limited time, usable by several phones, revocable."""
+    from .validate import server_url
+    try:
+        server = server_url(body.server)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    tok = "mde_" + secrets.token_urlsafe(18)
+    exp = time.time() + body.hours * 3600
+    db.set_setting("mobile_enroll", {"hash": hashlib.sha256(tok.encode()).hexdigest(), "exp": exp, "uses": 0})
+    log(user, "mobile_enroll_link", f"{body.hours}h")
+    url = f"{server}/mobile#{tok}"
+    import segno
+    return {"url": url, "expires": exp, "qr": segno.make(url, error="m").svg_data_uri(scale=6, border=2, dark="#000", light="#fff")}
+
+
+@router.delete("/enroll/mobile-link")
+def mobile_link_revoke(user: dict = Depends(require("admin"))):
+    db.set_setting("mobile_enroll", None)
+    log(user, "mobile_enroll_revoked")
+    return {"ok": True}
+
+
+class MobileEnrollIn(BaseModel):
+    token: str = Field(min_length=10, max_length=80)
+    name: str = Field(min_length=1, max_length=80)
+    platform: Literal["android", "ios"]
+
+
+@router.post("/enroll/mobile")
+def mobile_enroll(body: MobileEnrollIn, request: Request):
+    """Public: a phone that opened the enrolment link registers itself and receives its own check-in token."""
+    ip = request.client.host if request.client else "?"
+    security.throttle_check("menroll:" + ip)
+    cfg = db.get_setting("mobile_enroll") or {}
+    ok = cfg and cfg.get("exp", 0) > time.time() and cfg.get("uses", 0) < 500 and \
+        secrets.compare_digest(hashlib.sha256(body.token.encode()).hexdigest(), cfg.get("hash", ""))
+    if not ok:
+        security.throttle_fail("menroll:" + ip)
+        raise HTTPException(403, "This enrolment link is invalid or has expired. Ask your administrator for a new one.")
+    name = re.sub(r"[\x00-\x1f<>]", "", body.name).strip()[:80] or "Phone"
+    tok, h = mobile.new_token()
+    did = db.insert("devices", name=name, address=f"mobile-{secrets.token_hex(4)}", os_family=body.platform, protocol="mobile",
+                    status="online", last_seen=time.time(), created=time.time(), mobile_token=h, tags="self-enrolled", role="workstation")
+    cfg["uses"] = cfg.get("uses", 0) + 1
+    db.set_setting("mobile_enroll", cfg)
+    db.audit("self-enroll", "mobile_enrolled", name, body.platform, ip)
+    hooks.emit("device.enrolled", {"device_id": did, "name": name, "os_family": body.platform})
+    return {"device_id": did, "token": tok, "name": name}
+
+
+def _mobile_device(request: Request) -> dict:
+    ip = request.client.host if request.client else "?"
+    security.throttle_check("mobile:" + ip)
+    tok = request.headers.get("x-device-token", "")
+    d = db.one("SELECT * FROM devices WHERE mobile_token=?", (mobile.hash_token(tok),)) if tok.startswith(mobile.TOKEN_PREFIX) else None
+    if not d:
+        security.throttle_fail("mobile:" + ip)
+        raise HTTPException(401, "Invalid device token")
+    return d
+
+
+def _app_def(d: dict, app_id: int):
+    row = db.one("SELECT m.*, p.name pname, p.version pversion, p.defs FROM mobile_apps m JOIN packages p ON p.id=m.package_id "
+                 "WHERE m.id=? AND m.device_id=?", (app_id, d["id"]))
+    return row, (json.loads(row["defs"]).get(d["os_family"]) if row else None)
+
+
+@router.get("/mobile/apps")
+def mobile_apps(request: Request):
+    """The apps an administrator assigned to this phone (authenticated by the device token)."""
+    d = _mobile_device(request)
+    out = []
+    for r in db.q("SELECT m.id, p.name, p.version, p.description, p.defs FROM mobile_apps m JOIN packages p ON p.id=m.package_id "
+                  "WHERE m.device_id=? ORDER BY m.id DESC", (d["id"],)):
+        spec = json.loads(r["defs"]).get(d["os_family"])
+        if spec:
+            out.append({"id": r["id"], "name": r["name"], "version": r["version"], "description": r["description"], "kind": spec["type"]})
+    return {"apps": out}
+
+
+@router.post("/mobile/apps/{app_id}/open")
+def mobile_app_open(app_id: int, request: Request):
+    """Returns the address the phone should open to install an assigned app (store page, link, or a one-time download)."""
+    d = _mobile_device(request)
+    row, spec = _app_def(d, app_id)
+    if not row or not spec:
+        raise HTTPException(404, "App not found")
+    ip = request.client.host if request.client else ""
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    base = f"{proto}://{request.headers.get('host', '')}"
+    t = spec["type"]
+    if t == "play":
+        url = "https://play.google.com/store/apps/details?id=" + spec["name"]
+    elif t == "appstore":
+        url = "https://apps.apple.com/app/id" + str(spec["name"])
+    elif t == "link":
+        url = spec["url"]
+    elif t == "apk":
+        url = deploy.make_mobile_link(spec["file"], ip, base) if spec.get("file") else spec["url"]
+    elif t == "ipa":
+        if proto != "https":
+            raise HTTPException(400, "iPhone and iPad only install apps over HTTPS. Ask your administrator to turn on HTTPS for ITCenteral.")
+        from urllib.parse import quote
+        url = "itms-services://?action=download-manifest&url=" + quote(deploy.make_manifest_link(spec, ip, base), safe="")
+    else:
+        raise HTTPException(400, "Unsupported app type")
+    if row["run_id"]:
+        db.run("UPDATE deployment_runs SET output=COALESCE(output,'') || ? WHERE id=?",
+               (f"\nOpened on the device at {time.strftime('%Y-%m-%d %H:%M:%S')}.", row["run_id"]))
+    return {"url": url, "kind": t}
 
 
 @router.post("/devices/{dev_id}/mobile-token")

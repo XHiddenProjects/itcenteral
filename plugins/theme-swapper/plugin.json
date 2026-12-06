@@ -1,0 +1,249 @@
+{
+  "id": "theme-swapper",
+  "name": "Theme swapper",
+  "version": "1.0.0",
+  "description": "Fifteen colour themes, each with a light and a dark version. Pick one in your account settings; the light/dark button in the header switches between its two versions.",
+  "author": "ITCenteral",
+  "themes": [
+    {
+      "id": "ocean-light",
+      "name": "Ocean",
+      "family": "ocean",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "ocean-dark",
+      "name": "Ocean",
+      "family": "ocean",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "forest-light",
+      "name": "Forest",
+      "family": "forest",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "forest-dark",
+      "name": "Forest",
+      "family": "forest",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "sunset-light",
+      "name": "Sunset",
+      "family": "sunset",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "sunset-dark",
+      "name": "Sunset",
+      "family": "sunset",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "lavender-light",
+      "name": "Lavender",
+      "family": "lavender",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "lavender-dark",
+      "name": "Lavender",
+      "family": "lavender",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "rose-light",
+      "name": "Rose",
+      "family": "rose",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "rose-dark",
+      "name": "Rose",
+      "family": "rose",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "slate-light",
+      "name": "Slate",
+      "family": "slate",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "slate-dark",
+      "name": "Slate",
+      "family": "slate",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "mint-light",
+      "name": "Mint",
+      "family": "mint",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "mint-dark",
+      "name": "Mint",
+      "family": "mint",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "amber-light",
+      "name": "Amber",
+      "family": "amber",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "amber-dark",
+      "name": "Amber",
+      "family": "amber",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "nord-light",
+      "name": "Nord",
+      "family": "nord",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "nord-dark",
+      "name": "Nord",
+      "family": "nord",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "solarized-light",
+      "name": "Solarized",
+      "family": "solarized",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "solarized-dark",
+      "name": "Solarized",
+      "family": "solarized",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "coffee-light",
+      "name": "Coffee",
+      "family": "coffee",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "coffee-dark",
+      "name": "Coffee",
+      "family": "coffee",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "cherry-light",
+      "name": "Cherry",
+      "family": "cherry",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "cherry-dark",
+      "name": "Cherry",
+      "family": "cherry",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "graphite-light",
+      "name": "Graphite",
+      "family": "graphite",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "graphite-dark",
+      "name": "Graphite",
+      "family": "graphite",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "teal-light",
+      "name": "Teal",
+      "family": "teal",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "teal-dark",
+      "name": "Teal",
+      "family": "teal",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    },
+    {
+      "id": "indigo-light",
+      "name": "Indigo",
+      "family": "indigo",
+      "mode": "light",
+      "dark": false,
+      "css": "themes.css"
+    },
+    {
+      "id": "indigo-dark",
+      "name": "Indigo",
+      "family": "indigo",
+      "mode": "dark",
+      "dark": true,
+      "css": "themes.css"
+    }
+  ]
+}

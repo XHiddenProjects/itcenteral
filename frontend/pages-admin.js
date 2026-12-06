@@ -76,28 +76,31 @@ async function paintDeploy(el = $('#view')) {
       { h: 'Results', f: r => Object.entries(r.counts).map(([k, v]) => badge(`${v} ${k}`, k)).join(' ') }, { h: 'By', f: r => esc(r.created_by) }, { h: 'When', f: r => fmt.ago(r.created) }], rows, { empty: 'No deployments yet', rowAttr: r => `data-act="dp-view" data-id="${r.id}"` })}</div>`;
   }
 }
-const PKG_TYPES = { windows: [['', '— not supported —'], ['msi', 'MSI installer (URL or uploaded file)'], ['exe', 'EXE installer (URL or uploaded file)'], ['choco', 'Chocolatey package'], ['winget', 'winget package'], ['ps', 'PowerShell script']], linux: [['', '— not supported —'], ['pkg', 'OS package (apt/dnf/zypper/apk)'], ['deb', '.deb package (uploaded file)'], ['rpm', '.rpm package (uploaded file)'], ['script', 'Shell script']], macos: [['', '— not supported —'], ['pkg_url', 'PKG installer (URL or uploaded file)'], ['brew', 'Homebrew formula'], ['script', 'Shell script']] };
-const FILE_TYPES = { msi: '.msi', exe: '.exe', pkg_url: '.pkg', deb: '.deb', rpm: '.rpm' };
+const PKG_TYPES = { android: [['', '— not supported —'], ['play', 'Google Play app (package name)'], ['apk', 'APK file (uploaded file or URL)'], ['link', 'Web link']], ios: [['', '— not supported —'], ['appstore', 'App Store app (numeric ID)'], ['ipa', 'IPA file (uploaded, signed for your devices)'], ['link', 'Web link']], windows: [['', '— not supported —'], ['msi', 'MSI installer (URL or uploaded file)'], ['exe', 'EXE installer (URL or uploaded file)'], ['choco', 'Chocolatey package'], ['winget', 'winget package'], ['ps', 'PowerShell script']], linux: [['', '— not supported —'], ['pkg', 'OS package (apt/dnf/zypper/apk)'], ['deb', '.deb package (uploaded file)'], ['rpm', '.rpm package (uploaded file)'], ['script', 'Shell script']], macos: [['', '— not supported —'], ['pkg_url', 'PKG installer (URL or uploaded file)'], ['brew', 'Homebrew formula'], ['script', 'Shell script']] };
+const FILE_TYPES = { msi: '.msi', exe: '.exe', pkg_url: '.pkg', deb: '.deb', rpm: '.rpm', apk: '.apk', ipa: '.ipa' };
+const UPLOAD_ONLY = ['deb', 'rpm', 'ipa'], PKG_OSES = ['windows', 'linux', 'macos', 'android', 'ios'], MOBILE_OS = os => os === 'android' || os === 'ios';
 const sizeText = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 const pkgBlock = (os, d = {}) => {
-  const hasFile = !!d.file, src = hasFile || ['deb', 'rpm'].includes(d.type) ? 'upload' : 'url';
+  const hasFile = !!d.file, src = hasFile || UPLOAD_ONLY.includes(d.type) ? 'upload' : 'url';
   return `<fieldset style="border:1px solid var(--border);border-radius:8px;margin-bottom:12px;padding:12px" data-os="${os}"><legend><b>${osName(os)}</b></legend>
   ${field('Method', `${os}.type`, { value: d.type || '', opts: PKG_TYPES[os] })}
-  <div data-show="msi,exe,pkg_url,deb,rpm">
-    <div data-hide="deb,rpm">${field('Installer source', `${os}.src`, { value: src, opts: [['url', 'Download from an https URL'], ['upload', 'Upload a file to ITCenteral']] })}</div>
+  <div data-show="msi,exe,pkg_url,deb,rpm,apk,ipa">
+    <div data-hide="deb,rpm,ipa">${field('Installer source', `${os}.src`, { value: src, opts: [['url', 'Download from an https URL'], ['upload', 'Upload a file to ITCenteral']] })}</div>
     <div data-src="url">${field('Installer URL (https)', `${os}.url`, { value: d.url, v: 'https' })}${field('SHA-256', `${os}.sha256`, { value: d.file ? '' : d.sha256, v: 'sha256', hint: 'Verified on the device before anything runs.' })}</div>
     <div data-src="upload"><label class="f"><span>Installer file</span><input type="file" data-up="${os}" accept=""><progress max="100" value="0" style="width:100%;display:none"></progress></label>
       <div class="hint" data-upinfo="${os}">${hasFile ? `Current file: <b>${esc(d.filename)}</b> (SHA-256 ${esc(d.file.slice(0, 12))}…). Choose a new file to replace it.` : 'The file is stored on this server, hashed, and verified on the device before it runs.'}</div>
-      <input type="hidden" name="${os}.file" value="${esc(d.file || '')}"><div class="hint">${os === 'windows' ? 'Windows devices download it from this server through a one-time link, so the server must be reachable from the device (listen address 0.0.0.0).' : 'Copied to the device over SFTP, then verified and installed.'}</div></div>
-    ${field('Silent arguments (optional)', `${os}.args`, { value: d.args, v: 'args' })}
+      <input type="hidden" name="${os}.file" value="${esc(d.file || '')}"><div class="hint">${os === 'windows' ? 'Windows devices download it from this server through a one-time link, so the server must be reachable from the device (listen address 0.0.0.0).' : MOBILE_OS(os) ? 'The phone downloads it from this server when its owner taps Install on their ITCenteral page. iPhone installs need HTTPS and an IPA signed for your devices (enterprise or ad-hoc); Android needs “install unknown apps” allowed for the browser.' : 'Copied to the device over SFTP, then verified and installed.'}</div></div>
+    ${MOBILE_OS(os) ? '' : field('Silent arguments (optional)', `${os}.args`, { value: d.args, v: 'args' })}
   </div>
+  <div data-show="ipa">${field('Bundle identifier', `${os}.bundle_id`, { value: d.bundle_id, ph: 'com.example.app' })}<div class="row2">${field('App version', `${os}.bundle_version`, { value: d.bundle_version, ph: '1.0.0' })}${field('Display name', `${os}.title`, { value: d.title })}</div></div>
+  <div data-show="link">${field('Link (https)', `${os}.link`, { value: d.type === 'link' ? d.url : '', v: 'https' })}</div>
   <div data-show="deb,rpm">${field('Package name (needed to uninstall)', `${os}.pname`, { value: d.type === 'deb' || d.type === 'rpm' ? d.name : '', ph: 'e.g. htop' })}</div>
-  <div data-show="pkg,choco,winget,brew">${field('Package name / ID', `${os}.name`, { value: d.name })}</div>
+  <div data-show="pkg,choco,winget,brew,play,appstore">${field('Package name / ID', `${os}.name`, { value: d.name, ph: os === 'android' ? 'com.slack' : os === 'ios' ? '618783545' : '' })}</div>
   <div data-show="ps,script">${field('Script (runs on install/update/uninstall)', `${os}.script`, { type: 'textarea', value: d.script, rows: 4 })}</div></fieldset>`;
 };
 function syncPkg(root) {
   $$('fieldset[data-os]', root).forEach(fs => {
-    const t = $('select', fs).value, srcSel = $('[name$=".src"]', fs), src = ['deb', 'rpm'].includes(t) ? 'upload' : (srcSel ? srcSel.value : 'url');
+    const t = $('select', fs).value, srcSel = $('[name$=".src"]', fs), src = UPLOAD_ONLY.includes(t) ? 'upload' : (srcSel ? srcSel.value : 'url');
     $$('[data-show]', fs).forEach(d => d.style.display = d.dataset.show.split(',').includes(t) ? '' : 'none');
     $$('[data-hide]', fs).forEach(d => d.style.display = d.dataset.hide.split(',').includes(t) ? 'none' : '');
     $$('[data-src]', fs).forEach(d => { const on = d.dataset.src === src && t in FILE_TYPES; d.style.display = on ? '' : 'none'; $$('[data-v]', d).forEach(i => { i.disabled = !on; }); });
@@ -106,17 +109,17 @@ function syncPkg(root) {
 }
 function pkgModal(p) {
   let busy = 0;
-  const m = OD.modal({ title: p ? 'Edit package' : 'New package', wide: true, body: `<div class="row2">${field('Name', 'name', { value: p?.name, req: true, v: 'max:80' })}${field('Version label', 'version', { value: p?.version, v: 'max:40' })}</div>${field('Description', 'description', { value: p?.description })}${['windows', 'linux', 'macos'].map(o => pkgBlock(o, p?.defs?.[o])).join('')}`,
+  const m = OD.modal({ title: p ? 'Edit package' : 'New package', wide: true, body: `<div class="row2">${field('Name', 'name', { value: p?.name, req: true, v: 'max:80' })}${field('Version label', 'version', { value: p?.version, v: 'max:40' })}</div>${field('Description', 'description', { value: p?.description })}${PKG_OSES.map(o => pkgBlock(o, p?.defs?.[o])).join('')}`,
     onOk: async el => {
       if (busy) throw new Error('Wait for the file upload to finish');
       const f = OD.formData(el), defs = {};
-      for (const os of ['windows', 'linux', 'macos']) {
+      for (const os of PKG_OSES) {
         const t = f[`${os}.type`]; if (!t) continue; const g = k => (f[`${os}.${k}`] || '').trim();
         if (t in FILE_TYPES) {
-          const up = ['deb', 'rpm'].includes(t) || g('src') === 'upload';
-          if (up) { if (!g('file')) throw new Error(`${osName(os)}: choose an installer file to upload`); defs[os] = { type: t, file: g('file'), args: g('args'), ...(g('pname') ? { name: g('pname') } : {}) }; }
-          else { if (!g('url')) throw new Error(`${osName(os)}: enter the installer URL or switch to uploading a file`); defs[os] = { type: t, url: g('url'), sha256: g('sha256'), args: g('args') }; }
-        } else defs[os] = ['ps', 'script'].includes(t) ? { type: t, script: f[`${os}.script`] } : { type: t, name: g('name') };
+          const up = UPLOAD_ONLY.includes(t) || g('src') === 'upload';
+          if (up) { if (!g('file')) throw new Error(`${osName(os)}: choose an installer file to upload`); defs[os] = { type: t, file: g('file'), ...(g('args') ? { args: g('args') } : {}), ...(g('pname') ? { name: g('pname') } : {}), ...(t === 'ipa' ? { bundle_id: g('bundle_id'), bundle_version: g('bundle_version'), title: g('title') } : {}) }; }
+          else { if (!g('url')) throw new Error(`${osName(os)}: enter the installer URL or switch to uploading a file`); defs[os] = { type: t, url: g('url'), sha256: g('sha256'), ...(g('args') ? { args: g('args') } : {}) }; }
+        } else defs[os] = ['ps', 'script'].includes(t) ? { type: t, script: f[`${os}.script`] } : t === 'link' ? { type: t, url: g('link') } : { type: t, name: g('name') };
       }
       if (!Object.keys(defs).length) throw new Error('Choose a method for at least one operating system');
       await api(p ? '/packages/' + p.id : '/packages', { method: p ? 'PUT' : 'POST', body: { name: f.name, version: f.version, description: f.description, defs } }); paintDeploy();

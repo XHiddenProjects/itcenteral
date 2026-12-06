@@ -179,12 +179,33 @@ def connect(device: dict):
     return SSHConnector(device, cred)
 
 
+PRIV_PROBE = {
+    "windows": "$p=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent(); "
+               "if($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){'admin'}else{'standard'}",
+    "linux": "if [ \"$(id -u)\" = 0 ]; then echo admin; elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then echo admin-sudo; else echo standard; fi",
+}
+PRIV_PROBE["macos"] = PRIV_PROBE["linux"]
+
+
 def test(device: dict) -> dict:
+    """Connect, read the host name and report what the saved account can do (administrator/root, sudo, or standard)."""
     c = connect(device)
     try:
         r = c.run("$env:COMPUTERNAME" if device["os_family"] == "windows" else "hostname", timeout=20)
         if not r.ok:
             raise ConnectError(r.err.strip() or "Command failed")
-        return {"ok": True, "hostname": r.out.strip()}
+        out = {"ok": True, "hostname": r.out.strip(), "privilege": "unknown"}
+        try:
+            p = c.run(PRIV_PROBE.get(device["os_family"], PRIV_PROBE["linux"]), timeout=20)
+            level = (p.out or "").strip().splitlines()[-1:] or ["unknown"]
+            out["privilege"] = level[0] if level[0] in ("admin", "admin-sudo", "standard") else "unknown"
+        except Exception:  # noqa: BLE001 - the probe is informational only
+            pass
+        out["privilege_note"] = {
+            "admin": "This account has administrator/root rights, so every action works.",
+            "admin-sudo": "This account can use sudo without a prompt, so every action works.",
+            "standard": "This account is a standard user: read-only actions work, but restarting services, installing updates, rebooting and deployment will fail. Use an administrator/root (or sudo) account for those devices.",
+        }.get(out["privilege"], "")
+        return out
     finally:
         c.close()

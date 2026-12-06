@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#101c30">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ITCenteral"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Connect this device · ITCenteral</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/mobile.css">
+</head>
+<body>
+<main>
+  <img src="/icon.svg" alt="" width="64" height="64">
+  <h1>ITCenteral</h1>
+  <p id="lead" class="muted">Checking…</p>
+  <section id="enrol" hidden>
+    <form id="form" novalidate>
+      <label for="name">Name for this device</label>
+      <input id="name" maxlength="80" autocomplete="off" aria-describedby="nameerr">
+      <p id="nameerr" class="err" role="alert"></p>
+      <button type="submit" id="go">Connect this device</button>
+    </form>
+    <p class="muted small">Your IT team will see this device’s name, model and operating-system version. Nothing else is read from your phone.</p>
+  </section>
+  <section id="done" hidden>
+    <div class="ok" role="status" id="status"></div>
+    <dl id="facts"></dl>
+    <section id="apps" hidden><h2>Apps from your IT team</h2><ul id="applist"></ul></section>
+    <div id="ios" hidden>
+      <h2>Add it to your home screen</h2>
+      <p>Install a home-screen icon so the device checks in each time you open it.</p>
+      <button type="button" id="profile">Download home-screen profile</button>
+      <p class="muted small">Safari asks you to review the profile in <b>Settings → Profile Downloaded</b>. It only adds an icon (a “web clip”); it is unsigned, so iOS says “Not Signed”. Or tap <b>Share → Add to Home Screen</b>.</p>
+    </div>
+    <div id="android" hidden>
+      <h2>Install the app</h2>
+      <button type="button" id="install" hidden>Install ITCenteral</button>
+      <p class="muted small" id="androidhelp">In Chrome open the ⋮ menu and choose <b>Install app</b> (or <b>Add to Home screen</b>). It needs an HTTPS address.</p>
+    </div>
+    <button type="button" id="again" class="ghost">Check in now</button>
+    <button type="button" id="forget" class="ghost">Disconnect this device</button>
+  </section>
+  <p id="msg" class="err" role="alert"></p>
+</main>
+<script src="/mobile.js"></script>
+</body>
+</html>

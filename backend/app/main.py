@@ -497,7 +497,44 @@ def device_tasks(dev_id: int, user: dict = Depends(current_user)):
 @app.get("/api/devices/{dev_id}/software")
 def device_software(dev_id: int, user: dict = Depends(current_user)):
     dev_or_404(dev_id)
-    return db.q("SELECT name,version,publisher FROM software WHERE device_id=? ORDER BY name COLLATE NOCASE", (dev_id,))
+    rows = db.q("SELECT name,version,publisher FROM software WHERE device_id=? ORDER BY name COLLATE NOCASE", (dev_id,))
+    fixes = {}  # an open finding with a fixed version means an update is needed
+    for f in db.q("SELECT package, fixed FROM findings WHERE device_id=? AND status='open' AND COALESCE(fixed,'')<>'' AND COALESCE(package,'')<>''", (dev_id,)):
+        fixes.setdefault(f["package"], f["fixed"])
+    for r in rows:
+        if r["name"] in fixes:
+            r["fix"] = fixes[r["name"]]
+    return rows
+
+
+class SoftwareActionIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    action: Literal["uninstall", "update"]
+
+
+@app.post("/api/devices/{dev_id}/software/action")
+def software_action(dev_id: int, body: SoftwareActionIn, user: dict = Depends(require("admin"))):
+    """Uninstall or update one program from the device's software list. Only programs ITCenteral inventoried can be targeted."""
+    d = dev_or_404(dev_id)
+    if d["os_family"] in mobile.MOBILE_FAMILIES:
+        raise HTTPException(400, "Apps on phones and tablets are managed by their owner or your MDM")
+    if not db.one("SELECT 1 FROM software WHERE device_id=? AND name=?", (dev_id, body.name)):
+        raise HTTPException(404, "That program is not in this device's software list. Scan the device first.")
+    try:
+        cmd = actions.software_command(d, body.name, body.action)
+    except UserError as e:
+        raise HTTPException(400, str(e))
+    log(user, "software_" + body.action, d["name"], body.name)
+    c = connectors.connect(d)
+    try:
+        r = c.run(cmd, timeout=900, sudo=True)
+    finally:
+        c.close()
+    text = (r.out + (("\n" + r.err) if r.err else ""))[-8000:]
+    hint = actions.privilege_hint(d, text) if r.rc else ""
+    if r.rc == 0 and body.action == "uninstall":
+        db.run("DELETE FROM software WHERE device_id=? AND name=?", (dev_id, body.name))
+    return {"rc": r.rc, "ok": r.rc in (0, 3010), "output": text + (f"\n\nPrivilege hint: {hint}" if hint else "")}
 
 
 @app.get("/api/devices/{dev_id}/findings")
@@ -546,7 +583,9 @@ def run_action(dev_id: int, action: str, body: ActionIn, user: dict = Depends(cu
         raise HTTPException(403, f"Requires {spec['role']} role")
     log(user, f"action:{action}", d["name"], json.dumps(body.params)[:300])
     r = actions.execute(d, action, {k: str(v) for k, v in body.params.items()})
-    return {"rc": r.rc, "output": (r.out + (("\n" + r.err) if r.err else ""))[-20000:]}
+    text = (r.out + (("\n" + r.err) if r.err else ""))[-20000:]
+    hint = actions.privilege_hint(d, text) if r.rc else ""
+    return {"rc": r.rc, "output": text + (f"\n\nPrivilege hint: {hint}" if hint else "")}
 
 
 class ScriptIn(BaseModel):
@@ -558,7 +597,9 @@ def run_script(dev_id: int, body: ScriptIn, user: dict = Depends(require("admin"
     d = dev_or_404(dev_id)
     log(user, "run_script", d["name"], body.script[:1500])
     r = actions.run_script(d, body.script)
-    return {"rc": r.rc, "output": (r.out + (("\n" + r.err) if r.err else ""))[-20000:]}
+    text = (r.out + (("\n" + r.err) if r.err else ""))[-20000:]
+    hint = actions.privilege_hint(d, text) if r.rc else ""
+    return {"rc": r.rc, "output": text + (f"\n\nPrivilege hint: {hint}" if hint else "")}
 
 
 class RemediateIn(BaseModel):
@@ -856,7 +897,12 @@ async def upload_package_file(request: Request, filename: str, user: dict = Depe
 @app.get("/dl/{token}", include_in_schema=False)
 def download_link(token: str, request: Request):
     """One-time, device-bound download of an uploaded installer (used by Windows targets)."""
-    r = deploy.redeem_link(token, request.client.host if request.client else "")
+    ip = request.client.host if request.client else ""
+    xml = deploy.redeem_plist(token, ip)
+    if xml:
+        from fastapi.responses import Response
+        return Response(xml, media_type="text/xml", headers={"Cache-Control": "no-store"})
+    r = deploy.redeem_link(token, ip)
     if not r:
         raise HTTPException(404, "Not found")
     return FileResponse(r[0], filename=r[1], media_type="application/octet-stream")
@@ -1343,13 +1389,14 @@ def published_docs(slug: str, rest: str = ""):
 def ui(full_path: str):
     if full_path.startswith("api/"):
         raise HTTPException(404, "Not found")
-    if full_path in ("index.html", "portal.html"):  # no .html in the address bar
-        return RedirectResponse("/" if full_path == "index.html" else "/portal", status_code=308)
-    if full_path == "portal":
-        full_path = "portal.html"
+    if full_path in ("index.html", "portal.html", "mobile.html"):  # no .html in the address bar
+        return RedirectResponse({"index.html": "/", "portal.html": "/portal", "mobile.html": "/mobile"}[full_path], status_code=308)
+    if full_path in ("portal", "mobile"):
+        full_path = full_path + ".html"
     f = _static_file(full_path) if full_path else None
     if f and f.name != "index.html":
-        return FileResponse(f, headers={"Cache-Control": "no-cache"})
+        mt = "application/manifest+json" if f.suffix == ".webmanifest" else None
+        return FileResponse(f, media_type=mt, headers={"Cache-Control": "no-cache"})
     if "." in full_path.rsplit("/", 1)[-1]:
         raise HTTPException(404, "Not found")
     index = _static_file("index.html")
