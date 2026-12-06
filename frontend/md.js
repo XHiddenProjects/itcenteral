@@ -64,7 +64,7 @@ MD.render = src => {
     if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*$/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
     if (/^\s*>/.test(l)) { const buf = []; while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, '')); const al = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|SUCCESS|DANGER)\][ \t]*(.*)$/i.exec(buf[0] || '');
-      if (al) { const k = ({ info: 'note', success: 'tip', danger: 'caution' })[al[1].toLowerCase()] || al[1].toLowerCase(), ti = al[2].trim() || ALERTS[k][0];
+      if (al) { const rawK = ({ info: 'note', success: 'tip', danger: 'caution' })[al[1].toLowerCase()] || al[1].toLowerCase(); const k = Object.prototype.hasOwnProperty.call(ALERTS, rawK) ? rawK : 'note'; const ti = al[2].trim() || ALERTS[k][0];
         out.push(`<div class="alert alert-${k}" role="note"><p class="alert-t"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ALERTS[k][1]}</svg><span>${esc(ti)}</span></p>${MD.render(buf.slice(1).join('\n'))}</div>`); continue; }
       out.push(`<blockquote>${MD.render(buf.join('\n'))}</blockquote>`); continue; }
     if (isTable(l, lines[i + 1])) {
