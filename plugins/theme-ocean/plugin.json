@@ -1,8 +1,0 @@
-{
-  "id": "theme-ocean",
-  "name": "Ocean theme",
-  "version": "1.0.0",
-  "description": "A deep-blue dark theme. Shows how a plugin adds a selectable theme with nothing but CSS tokens.",
-  "author": "ITCenteral",
-  "themes": [{ "id": "ocean", "name": "Ocean", "dark": true, "css": "ocean.css" }]
-}
