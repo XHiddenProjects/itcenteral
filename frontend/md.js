@@ -1,5 +1,5 @@
 /* Markdown renderer + editors (Markdown, block, diagram). Output is built from escaped text only, so pasted
-   documents cannot inject script or HTML. Mermaid is vendored and lazy-loaded (securityLevel: strict). */
+   documents cannot inject script or HTML. Mermaid is vendored and lazy-loaded (securityLevel: loose, with our own sanitiser below and a CSP that blocks inline script). */
 (() => {
 'use strict';
 const { esc, $, $$, icon } = OD;
@@ -18,6 +18,10 @@ function inline(s) {
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
 }
 MD.inline = inline;
+/* fenced code: highlighted by hl.js when the language is known (the label comes from the fence, escaped) */
+const codeBlock = (code, lang) => { const l = String(lang || '').toLowerCase().replace(/[^\w+#.-]/g, '');
+  const hi = window.ITCHighlight ? window.ITCHighlight(code, l) : esc(code);
+  return `<pre${l ? ` data-lang="${esc(l)}"` : ''}><code${l ? ` class="lang-${esc(l)}"` : ''}>${hi}</code></pre>`; };
 MD.render = src => {
   const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n'); const out = []; let i = 0;
   const isTable = (a, b) => a && b && a.includes('|') && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(b);
@@ -30,7 +34,7 @@ MD.render = src => {
       const fence = m[2], buf = []; i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence)) buf.push(lines[i++]); i++;
       const code = buf.join('\n');
-      out.push(m[3].toLowerCase() === 'mermaid' ? `<div class="mermaid-box" data-src="${esc(code)}"><pre class="mermaid-src">${esc(code)}</pre></div>` : `<pre><code${m[3] ? ` class="lang-${esc(m[3])}"` : ''}>${esc(code)}</code></pre>`); continue;
+      out.push(m[3].toLowerCase() === 'mermaid' ? `<div class="mermaid-box" data-src="${esc(code)}"><pre class="mermaid-src">${esc(code)}</pre></div>` : codeBlock(code, m[3])); continue;
     }
     if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*$/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
@@ -60,14 +64,18 @@ MD.render = src => {
 let mmP = null, mmCount = 0, mmTheme = '';
 const mmLoad = () => mmP || (mmP = new Promise((res, rej) => { const s = document.createElement('script'); s.src = '/vendor/mermaid.min.js'; s.onload = () => res(window.mermaid); s.onerror = () => { mmP = null; rej(new Error('Diagram engine could not be loaded')); }; document.head.appendChild(s); }));
 /* Diagram source typed in an editor is kept in memory (not in the DOM), and the rendered SVG is parsed and cleaned before it is
-   attached, so text is never re-read as HTML. Mermaid also runs in strict mode. */
+   attached, so text is never re-read as HTML. Mermaid runs in 'loose' mode so the full syntax works (HTML in labels, icons,
+   click links); the sanitiser in mountSvg and the page CSP are what keep that safe. */
 const mmSrc = new WeakMap();
 MD.setDiagram = (box, text) => { mmSrc.set(box, String(text)); };
 function mountSvg(box, svg) {
-  const doc = new DOMParser().parseFromString(svg, 'image/svg+xml'), el = doc.documentElement;
-  if (!el || el.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) throw new Error('Diagram could not be drawn');
-  el.querySelectorAll('script,foreignObject,iframe,object,embed').forEach(n => n.remove());
-  el.querySelectorAll('*').forEach(n => [...n.attributes].forEach(a => { if (/^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)) n.removeAttribute(a.name); }));
+  // Parsed as HTML so labels like <br> do not break parsing; Mermaid labels live in <foreignObject>, so it is kept, but everything
+  // that can run code (scripts, frames, on* handlers, javascript: links) is removed before the SVG is attached.
+  const doc = new DOMParser().parseFromString(svg, 'text/html'), el = doc.body.querySelector('svg');
+  if (!el) throw new Error('Diagram could not be drawn');
+  el.querySelectorAll('script,iframe,object,embed,link,meta,base,form,style[src],animate,set').forEach(n => n.remove());
+  [el, ...el.querySelectorAll('*')].forEach(n => [...n.attributes].forEach(a => { if (/^on/i.test(a.name) || (/^(?:xlink:)?href$/i.test(a.name) && /^\s*(?:javascript|data):/i.test(a.value))) n.removeAttribute(a.name); }));
+  el.querySelectorAll('a').forEach(a => { a.setAttribute('rel', 'noopener noreferrer'); if (a.getAttribute('target') !== '_self') a.setAttribute('target', '_blank'); });
   box.replaceChildren(document.importNode(el, true));
 }
 MD.mermaid = async (root, theme) => {
@@ -75,10 +83,15 @@ MD.mermaid = async (root, theme) => {
   let mm; try { mm = await mmLoad(); } catch (e) { boxes.forEach(b => { b.innerHTML = `<div class="mermaid-err">${esc(e.message)}</div>`; }); return; }
   const dark = getComputedStyle(document.documentElement).colorScheme.includes('dark');
   const want = (theme && theme !== 'default' ? theme : '') || (dark ? 'dark' : 'default');
-  if (mmTheme !== want) { mm.initialize({ startOnLoad: false, securityLevel: 'strict', theme: want, fontFamily: 'Inter, system-ui, sans-serif' }); mmTheme = want; }
+  if (mmTheme !== want) { mm.initialize({ startOnLoad: false, securityLevel: 'loose', theme: want, fontFamily: 'Inter, system-ui, sans-serif', flowchart: { htmlLabels: true, useMaxWidth: true }, markdownAutoWrap: true }); mmTheme = want; }
   for (const b of boxes) {
     const src = mmSrc.has(b) ? mmSrc.get(b) : (b.dataset.src || ''); if (!src.trim()) { b.innerHTML = '<span class="muted">Empty diagram</span>'; continue; }
-    try { const { svg } = await mm.render('mmd' + (++mmCount), src); mountSvg(b, svg); }
+    try {
+      const { svg } = await mm.render('mmd' + (++mmCount), src); mountSvg(b, svg);
+      // Safety net: if HTML labels were measured at zero size (hidden pane, missing font), redraw them as plain SVG text.
+      const bad = $$('foreignObject', b).some(f => f.textContent.trim() && b.offsetParent && (f.getBoundingClientRect().width < 1 || f.getBoundingClientRect().height < 1));
+      if (bad && !/htmlLabels/.test(src)) { const r = await mm.render('mmd' + (++mmCount), '%%{init: {"flowchart":{"htmlLabels":false},"htmlLabels":false}}%%\n' + src); mountSvg(b, r.svg); }
+    }
     catch (e) { document.getElementById('dmmd' + mmCount)?.remove(); b.innerHTML = `<div class="mermaid-err">Diagram error: ${esc(String(e.message || e).split('\n').slice(0, 3).join('\n'))}</div>`; }
   }
 };
@@ -116,10 +129,12 @@ const TB = [['bold', 'Bold (Ctrl+B)', t => wrap(t, '**')], ['italic', 'Italic (C
   ['grid', 'Table', t => insertAt(t, '| Column A | Column B |\n| --- | --- |\n| Cell | Cell |')], ['code', 'Code block', t => insertAt(t, '```\ncode\n```'), 'file'], ['—', 'Divider', t => insertAt(t, '---')]];
 MD.editor = (host, { value = '', onChange, mermaidTheme, readOnly } = {}) => {
   host.innerHTML = `<div class="ed"><div class="ed-bar" role="toolbar" aria-label="Formatting">${TB.map(b => b ? `<button type="button" class="btn ghost sm" title="${esc(b[1])}" aria-label="${esc(b[1])}" data-tb="${esc(b[0])}">${['bold', 'italic', 'code', 'link', 'grid', 'list', 'quote'].includes(b[0]) ? icon(b[3] || b[0]) : esc(b[3] ? 'Code' : b[0])}</button>` : '<span class="sep"></span>').join('')}
+    <select data-cb aria-label="Insert code block with highlighting" style="width:auto;padding:3px 8px"><option value="">Code block…</option>${(window.ITCHighlight ? window.ITCHighlight.languages : []).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>
     <select data-dg aria-label="Insert diagram" style="width:auto;padding:3px 8px">${diagramOpts()}</select><span class="grow"></span>
     <button type="button" class="btn ghost sm" data-vm="only-edit">Write</button><button type="button" class="btn ghost sm" data-vm="">Split</button><button type="button" class="btn ghost sm" data-vm="only-view">Preview</button></div>
     <div class="ed-split"><textarea class="ed-src" spellcheck="true" aria-label="Markdown source" ${readOnly ? 'readonly' : ''}></textarea><div class="ed-prev md" aria-live="off"></div></div></div>`;
   const ta = $('.ed-src', host), pv = $('.ed-prev', host), split = $('.ed-split', host); ta.value = value; let t = null;
+  $('[data-cb]', host).addEventListener('change', e => { const k = e.target.value; e.target.selectedIndex = 0; insertAt(ta, '```' + k + '\ncode\n```'); });
   const paint = () => MD.show(pv, ta.value, mermaidTheme);
   ta.addEventListener('input', () => { onChange && onChange(ta.value); clearTimeout(t); t = setTimeout(paint, 250); });
   ta.addEventListener('keydown', e => {
@@ -158,22 +173,22 @@ MD.blocksToMarkdown = blocks => (blocks || []).map(b => {
     case 'bullets': return ls.map(l => '- ' + l).join('\n'); case 'numbers': return ls.map((l, i) => `${i + 1}. ${l}`).join('\n');
     case 'todo': return ls.map(l => (/^\[x\]\s/i.test(l) ? '- [x] ' + l.slice(4) : '- [ ] ' + l.replace(/^\[ \]\s/, ''))).join('\n');
     case 'quote': return ls.map(l => '> ' + l).join('\n'); case 'callout': return ls.map((l, i) => '> ' + (i ? '' : '**Note:** ') + l).join('\n');
-    case 'code': return '```\n' + t + '\n```'; case 'diagram': return '```mermaid\n' + t + '\n```'; case 'divider': return '---';
+    case 'code': return '```' + (/^[\w+#.-]{1,20}$/.test(b.lang || '') ? b.lang : '') + '\n' + t + '\n```'; case 'diagram': return '```mermaid\n' + t + '\n```'; case 'divider': return '---';
     case 'table': { const rows = ls.map(l => l.split('|').map(c => c.trim())); if (!rows.length) return ''; const w = Math.max(...rows.map(r => r.length)); const pad = r => '| ' + Array.from({ length: w }, (_, i) => r[i] || '').join(' | ') + ' |'; return [pad(rows[0]), '| ' + Array(w).fill('---').join(' | ') + ' |', ...rows.slice(1).map(pad)].join('\n'); }
     default: return t;
   }
 }).join('\n\n');
 MD.blocks = (host, { blocks, onChange, mermaidTheme, readOnly } = {}) => {
-  let list = (blocks && blocks.length ? blocks : [{ id: bid(), type: 'text', text: '' }]).map(b => ({ id: b.id || bid(), type: b.type || 'text', text: b.text || '' }));
+  let list = (blocks && blocks.length ? blocks : [{ id: bid(), type: 'text', text: '' }]).map(b => ({ id: b.id || bid(), type: b.type || 'text', text: b.text || '', ...(b.lang ? { lang: String(b.lang) } : {}) }));
   const changed = () => onChange && onChange(list);
   const body = b => {
     if (b.type === 'divider') return '<hr style="border:0;border-top:2px solid var(--border);margin:12px 0">';
     const ph = { bullets: 'One item per line', numbers: 'One item per line', todo: 'One task per line; start with [x] when done', code: 'code', diagram: 'Mermaid source, e.g. flowchart TD; A-->B', table: 'Cells separated by |, one row per line; first row is the header', callout: 'Callout text', quote: 'Quote', h1: 'Heading', h2: 'Heading', h3: 'Heading' }[b.type] || "Type something…";
-    return `<textarea class="${b.type}" rows="${Math.max(1, b.text.split('\n').length)}" placeholder="${esc(ph)}" aria-label="${esc(b.type)} block" ${readOnly ? 'readonly' : ''} data-t>${esc(b.text)}</textarea>${b.type === 'diagram' ? `<div class="md" style="margin-top:6px"><div class="mermaid-box" data-src="${esc(b.text)}"></div></div>` : ''}`;
+    return `<textarea class="${b.type}" rows="${Math.max(1, b.text.split('\n').length)}" placeholder="${esc(ph)}" aria-label="${esc(b.type)} block" ${readOnly ? 'readonly' : ''} data-t>${esc(b.text)}</textarea>${b.type === 'code' && b.lang && window.ITCHighlight ? `<div class="md code-prev" style="margin-top:6px">${codeBlock(b.text, b.lang)}</div>` : ''}${b.type === 'diagram' ? `<div class="md" style="margin-top:6px"><div class="mermaid-box" data-src="${esc(b.text)}"></div></div>` : ''}`;
   };
   const draw = (focusId) => {
     host.innerHTML = `<div class="ed"><div class="blocks">${list.map((b, i) => `<div class="blk ${b.type === 'callout' ? 'callout-box' : ''}" data-i="${i}"><div class="handle">${readOnly ? '' : `<button type="button" data-m="up" aria-label="Move block up" title="Move up">${icon('up')}</button><button type="button" data-m="down" aria-label="Move block down" title="Move down">${icon('down')}</button>`}</div><div class="body">
-      ${readOnly ? '' : `<div class="gap" style="margin-bottom:2px"><select data-ty aria-label="Block type" style="width:auto;padding:1px 6px;font-size:.78rem">${BT.map(([k, l]) => `<option value="${k}" ${k === b.type ? 'selected' : ''}>${l}</option>`).join('')}</select><button type="button" class="btn ghost sm" data-m="dup" title="Duplicate" aria-label="Duplicate block">${icon('copy')}</button><button type="button" class="btn ghost sm" data-m="del" title="Delete" aria-label="Delete block">${icon('trash')}</button><button type="button" class="btn ghost sm" data-m="add" title="Add a block below" aria-label="Add block below">${icon('plus')}</button></div>`}${body(b)}</div></div>`).join('')}</div>
+      ${readOnly ? '' : `<div class="gap" style="margin-bottom:2px"><select data-ty aria-label="Block type" style="width:auto;padding:1px 6px;font-size:.78rem">${BT.map(([k, l]) => `<option value="${k}" ${k === b.type ? 'selected' : ''}>${l}</option>`).join('')}</select>${b.type === 'code' ? `<select data-bl class="code-lang" aria-label="Code language">${(window.ITCHighlight ? window.ITCHighlight.languages : []).map(([k, l]) => `<option value="${esc(k)}" ${k === (b.lang || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}<button type="button" class="btn ghost sm" data-m="dup" title="Duplicate" aria-label="Duplicate block">${icon('copy')}</button><button type="button" class="btn ghost sm" data-m="del" title="Delete" aria-label="Delete block">${icon('trash')}</button><button type="button" class="btn ghost sm" data-m="add" title="Add a block below" aria-label="Add block below">${icon('plus')}</button></div>`}${body(b)}</div></div>`).join('')}</div>
       ${readOnly ? '' : `<div class="blk-add"><span class="muted" style="align-self:center">Add:</span>${BT.map(([k, l]) => `<button type="button" class="btn sm" data-add="${k}">${l}</button>`).join('')}</div>`}</div>`;
     $$('textarea[data-t]', host).forEach(ta => { const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 600) + 'px'; }; ta.addEventListener('focus', fit); ta.addEventListener('input', fit); fit(); });
     MD.mermaid(host, mermaidTheme);
@@ -181,11 +196,12 @@ MD.blocks = (host, { blocks, onChange, mermaidTheme, readOnly } = {}) => {
   };
   host.addEventListener('input', e => {
     const ta = e.target.closest('textarea[data-t]'); if (!ta) return; const i = +ta.closest('.blk').dataset.i; list[i].text = ta.value; changed();
+    if (list[i].type === 'code' && list[i].lang) { const pv = $('.code-prev', ta.closest('.blk')); if (pv) pv.innerHTML = codeBlock(ta.value, list[i].lang); }
     if (list[i].type === 'diagram') { clearTimeout(host._dt); host._dt = setTimeout(() => { const bx = $('.mermaid-box', ta.closest('.blk')); if (bx) { MD.setDiagram(bx, ta.value); MD.mermaid(ta.closest('.blk'), mermaidTheme); } }, 400); }
   });
   host.addEventListener('keydown', e => { const ta = e.target.closest('textarea[data-t]'); if (!ta || e.shiftKey || e.key !== 'Enter') return; const i = +ta.closest('.blk').dataset.i, b = list[i];
     if (['text', 'h1', 'h2', 'h3', 'quote'].includes(b.type)) { e.preventDefault(); list.splice(i + 1, 0, { id: bid(), type: b.type.startsWith('h') ? 'text' : b.type === 'quote' ? 'quote' : 'text', text: '' }); changed(); draw(i + 1); } });
-  host.addEventListener('change', e => { const s = e.target.closest('[data-ty]'); if (!s) return; const i = +s.closest('.blk').dataset.i; list[i].type = s.value; if (s.value === 'diagram' && !list[i].text.trim()) list[i].text = DIAGRAMS.Flowchart; changed(); draw(i); });
+  host.addEventListener('change', e => { const l = e.target.closest('[data-bl]'); if (l) { const i = +l.closest('.blk').dataset.i; list[i].lang = l.value; changed(); draw(i); return; } const s = e.target.closest('[data-ty]'); if (!s) return; const i = +s.closest('.blk').dataset.i; list[i].type = s.value; if (s.value === 'diagram' && !list[i].text.trim()) list[i].text = DIAGRAMS.Flowchart; changed(); draw(i); });
   host.addEventListener('click', e => {
     const add = e.target.closest('[data-add]'); if (add) { list.push({ id: bid(), type: add.dataset.add, text: add.dataset.add === 'diagram' ? DIAGRAMS.Flowchart : '' }); changed(); draw(list.length - 1); return; }
     const m = e.target.closest('[data-m]'); if (!m) return; const i = +m.closest('.blk').dataset.i;

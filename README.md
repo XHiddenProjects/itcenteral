@@ -40,7 +40,7 @@ By default the server binds to `127.0.0.1`. Set `ITCENTERAL_HOST=0.0.0.0` only b
 
 ## What is in the box
 
-Dashboard and visualisers, devices and network map, vulnerabilities, compliance and MDM (Windows, Linux, macOS, Android, iOS), helpdesk, deployment (from a URL **or an uploaded installer file**), Active Directory, jobs, a documentation builder (Markdown, blocks, Mermaid, password-protected spaces), MFA and API keys, and plugins with hooks and themes ([docs/PLUGINS.md](docs/PLUGINS.md)). Pages use clean URLs such as `/devices/12`; the customer portal is at `/portal`. Host, port and TLS are configurable in **Settings → Server**.
+Dashboard and visualisers, devices and network map, vulnerabilities, compliance and MDM (Windows, Linux, macOS, Android, iOS), helpdesk, deployment (from a URL **or an uploaded installer file**), Active Directory, jobs, a documentation builder (Markdown, blocks, Mermaid, password-protected spaces, optional public publishing at `/docs/<space>`), MFA and API keys, and plugins with hooks, themes, routes and a built-in GPS & anti-theft map ([docs/PLUGINS.md](docs/PLUGINS.md)). Pages use clean URLs such as `/devices/12`; the customer portal is at `/portal`. Host, port and TLS are configurable in **Settings → Server**.
 
 ## Preparing targets
 

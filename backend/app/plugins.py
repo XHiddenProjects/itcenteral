@@ -30,6 +30,8 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,40}$")
 STATIC_EXT = {".js", ".css", ".json", ".svg", ".png", ".jpg", ".webp", ".woff2", ".md", ".txt"}
 MAX_ZIP = 2 * 1024 * 1024
 _loaded: dict[str, object] = {}
+_routes: dict[str, list] = {}   # plugin id -> [(method, compiled path regex, auth, handler)]
+ROLES = ("viewer", "technician", "admin", "public")
 
 
 def _dirs() -> list[tuple[str, Path]]:
@@ -74,7 +76,8 @@ def public_info(pid: str, p: dict) -> dict:
     return {
         "id": pid, "name": str(m.get("name", pid))[:80], "version": str(m.get("version", ""))[:20],
         "description": str(m.get("description", ""))[:400], "author": str(m.get("author", ""))[:80],
-        "origin": p["origin"], "enabled": pid in enabled_ids(), "has_python": p["has_python"],
+        "origin": p["origin"], "enabled": pid in enabled_ids(), "has_python": p["has_python"], "trusted_builtin": _trusted_builtin(p),
+        "python_active": pid in _loaded,
         "hooks": [h for h in (m.get("hooks") or []) if isinstance(h, str)][:30],
         "themes": [{"id": t.get("id"), "name": t.get("name"), "dark": bool(t.get("dark"))} for t in (m.get("themes") or []) if isinstance(t, dict)],
         "ui": bool(m.get("ui")),
@@ -113,7 +116,10 @@ def _safe_rel(rel: str) -> bool:
 
 def asset_path(pid: str, rel: str) -> Path | None:
     p = discover().get(pid)
-    if not p or pid not in enabled_ids() or not _safe_rel(rel):
+    if not p or pid not in enabled_ids():
+        return None
+    html_ok = p["origin"] == "builtin" and Path(rel).suffix == ".html" and ".." not in Path(rel).parts and not Path(rel).is_absolute()
+    if not (_safe_rel(rel) or html_ok):
         return None
     base = os.path.realpath(str(p["dir"]))
     full = os.path.realpath(os.path.join(base, os.path.normpath(rel)))
@@ -138,6 +144,15 @@ class PluginAPI:
     def emit(self, event: str, data: dict | None = None) -> None:
         hooks.emit(f"plugin.{self.id}.{event}", data or {})
 
+    def route(self, method: str, path: str, handler, auth: str = "technician") -> None:
+        """Expose `handler(ctx)` at /api/x/<id>/<path> (signed-in users with at least role `auth`) or, with auth="public",
+        at /api/pub/<id>/<path> where the handler must authenticate the caller itself (for example a device token).
+        `path` may contain {name} placeholders. The handler returns something JSON-serialisable and may raise UserError."""
+        if auth not in ROLES or method.upper() not in ("GET", "POST", "PUT", "DELETE"):
+            raise ValueError("bad route definition")
+        rx = re.compile("^" + re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>[^/]+)", re.escape(path.strip("/"))) + "$")
+        _routes.setdefault(self.id, []).append((method.upper(), rx, auth, handler))
+
     def get(self, key: str, default=None):
         return db.get_setting(f"plugin:{self.id}:{key}", default)
 
@@ -145,16 +160,28 @@ class PluginAPI:
         db.set_setting(f"plugin:{self.id}:{key}", value)
 
 
+def _trusted_builtin(p: dict) -> bool:
+    """First-party plugins shipped inside the application may declare "trusted_builtin": they run without the global
+    Python-plugins switch, because they are part of the release (still off until an administrator enables them)."""
+    return p["origin"] == "builtin" and bool(p["manifest"].get("trusted_builtin"))
+
+
 def reload_python() -> None:
     """(Re)register server-side hooks for enabled plugins. Called at start-up and when settings change."""
-    for pid in list(_loaded):
+    for pid, mod in list(_loaded.items()):
         hooks.unsubscribe_all("plugin:" + pid)
+        try:
+            if hasattr(mod, "unload"):
+                mod.unload()
+        except Exception:  # noqa: BLE001
+            logger.exception("plugin %s failed to unload", pid)
     _loaded.clear()
-    if not python_allowed():
-        return
+    _routes.clear()
     on = enabled_ids()
     for pid, p in discover().items():
         if pid not in on or not p["has_python"]:
+            continue
+        if not (python_allowed() or _trusted_builtin(p)):
             continue
         try:
             spec = importlib.util.spec_from_file_location(f"itcenteral_plugin_{pid.replace('-', '_')}", p["dir"] / "plugin.py")
@@ -166,6 +193,18 @@ def reload_python() -> None:
             logger.info("plugin %s loaded", pid)
         except Exception:  # noqa: BLE001 - a broken plugin must not stop the server
             logger.exception("plugin %s failed to load", pid)
+
+
+def find_route(pid: str, method: str, path: str, public: bool):
+    """Match a request to a route registered by an enabled, loaded plugin. Returns (handler, auth, params) or None."""
+    if pid not in _loaded:
+        return None
+    for m, rx, auth, handler in _routes.get(pid, ()):
+        if m == method and (auth == "public") == public:
+            hit = rx.match(path.strip("/"))
+            if hit:
+                return handler, auth, hit.groupdict()
+    return None
 
 
 def set_enabled(pid: str, on: bool) -> None:

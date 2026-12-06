@@ -1,0 +1,21 @@
+{
+  "id": "gps",
+  "name": "GPS & anti-theft",
+  "version": "1.0.0",
+  "description": "Shows where devices are on an OpenStreetMap map with live updates, keeps a location trail, and can mark a device stolen so it locks itself and keeps reporting. Disabled until an administrator enables it.",
+  "author": "ITCenteral",
+  "trusted_builtin": true,
+  "hooks": [
+    "gps.location",
+    "gps.stolen",
+    "gps.recovered"
+  ],
+  "ui": {
+    "scripts": [
+      "gps.js"
+    ],
+    "styles": [
+      "gps.css"
+    ]
+  }
+}

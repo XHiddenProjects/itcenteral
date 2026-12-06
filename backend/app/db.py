@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS tasks(
   created_by TEXT, created REAL, finished REAL);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, ts REAL, actor TEXT, action TEXT, target TEXT, detail TEXT, ip TEXT);
+CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS vuln_cache(id TEXT PRIMARY KEY, data TEXT, fetched REAL);
 CREATE TABLE IF NOT EXISTS api_keys(
@@ -112,6 +113,8 @@ MIGRATIONS = [
     ("devices", "last_error", "TEXT"), ("devices", "last_error_at", "REAL"), ("devices", "mobile_token", "TEXT"),
     ("devices", "managed_by", "TEXT DEFAULT 'manual'"),
     ("tasks", "device_id", "INTEGER"),
+    ("doc_spaces", "slug", "TEXT"), ("doc_spaces", "published", "INTEGER DEFAULT 0"), ("doc_spaces", "published_at", "REAL"),
+    ("doc_spaces", "pub_index", "INTEGER DEFAULT 0"), ("doc_pages", "hide_public", "INTEGER DEFAULT 0"),
 ]
 
 
@@ -138,6 +141,7 @@ def init() -> None:
     c = conn()
     c.executescript(SCHEMA)
     _migrate(c)
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS doc_spaces_slug ON doc_spaces(slug) WHERE slug IS NOT NULL")
 
 
 def sync_assets() -> None:

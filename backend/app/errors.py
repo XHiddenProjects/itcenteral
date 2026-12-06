@@ -21,6 +21,10 @@ class UserError(ValueError, PublicError):
     pass
 
 
+class VaultError(UserError):
+    """A stored secret cannot be decrypted, almost always because the vault key is not the one that sealed it."""
+
+
 class Reported(PublicError):
     """A failure that was already diagnosed and logged; its text is the final user-facing message."""
 

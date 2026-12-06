@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import threading
@@ -10,11 +11,14 @@ import time
 from typing import Callable
 
 import jwt
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, HTTPException, Request
 
 from . import db
+from .errors import VaultError
 from .config import DATA_DIR, SESSION_HOURS
+
+logger = logging.getLogger("itcenteral.security")
 
 ROLES = {"viewer": 1, "technician": 2, "admin": 3}
 
@@ -56,7 +60,16 @@ def seal(obj: dict) -> bytes:
 
 
 def unseal(blob: bytes) -> dict:
-    return json.loads(vault().decrypt(blob))
+    try:
+        return json.loads(vault().decrypt(blob))
+    except InvalidToken:
+        # A stored secret was sealed with a different vault key (vault.key replaced, data folder restored without it,
+        # or ITCENTERAL_VAULT_KEY changed). Say so plainly instead of failing with an internal error.
+        logger.error("A stored secret could not be decrypted with the current vault key (%s)", "ITCENTERAL_VAULT_KEY" if os.getenv("ITCENTERAL_VAULT_KEY") else DATA_DIR / "vault.key")
+        raise VaultError("A saved secret (a password, key or token) can no longer be read because the encryption key "
+                         "(vault.key) is different from the one that saved it. Re-enter it: Active Directory bind password under "
+                         "Active Directory → Connection, device logins under Settings → Credentials, webhook secrets under Webhooks. "
+                         "For MFA, ask an administrator to reset it. To avoid this, keep vault.key with your database backups.")
 
 
 # ---------- passwords ----------

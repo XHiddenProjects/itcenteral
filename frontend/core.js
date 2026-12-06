@@ -173,12 +173,14 @@ OD.formData = root => {
 /* ---------- validation ----------
    field(..., { v: 'required,email,min:12' }) puts rules on the input; OD.validate(root) checks them all.
    Add your own with OD.validators.name = (value, arg, allValues) => true | 'error message'. */
+/* keep in step with backend/app/validate.py and portal.js */
+OD.isEmail = v => v.length <= 254 && v === v.trim() && /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/.test(v) && v.split('@')[0].length <= 64;
 const V = OD.validators;
 Object.assign(V, {
   required: v => String(v).trim() !== '' || 'This field is required',
   min: (v, a) => !v || String(v).length >= +a || `At least ${a} characters`,
   max: (v, a) => !v || String(v).length <= +a || `At most ${a} characters`,
-  email: v => !v || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) || 'Enter a valid email address',
+  email: v => !v || OD.isEmail(v) || 'Enter a valid email address, for example name@company.com',
   int: v => !v || /^-?\d+$/.test(v) || 'Enter a whole number',
   port: v => !v || (/^\d+$/.test(v) && +v >= 1 && +v <= 65535) || 'Port must be 1–65535',
   range: (v, a) => { if (!v) return true; const [lo, hi] = a.split('-').map(Number); return (+v >= lo && +v <= hi) || `Enter a number between ${lo} and ${hi}`; },
@@ -188,6 +190,7 @@ Object.assign(V, {
   https: v => !v || /^https:\/\//i.test(v) || 'Must start with https://',
   sha256: v => !v || /^[A-Fa-f0-9]{64}$/.test(v.trim()) || 'SHA-256 is 64 hexadecimal characters',
   username: v => !v || /^[A-Za-z0-9._@\-]{2,64}$/.test(v) || 'Use 2–64 letters, digits, dot, dash, underscore or @',
+  docslug: v => !v || (/^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])$/.test(v) && !v.includes('--') && /[a-z]/.test(v)) || 'Use 2–60 lowercase letters, digits and single hyphens, with at least one letter',
   slug: v => !v || /^[a-z0-9\-]{2,30}$/.test(v) || 'Use 2–30 lowercase letters, digits or dashes',
   mac: v => !v || /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/.test(v.trim()) || 'Use the form aa:bb:cc:dd:ee:ff',
   regex: (v, a) => !v || new RegExp(a).test(v) || 'Invalid format',
@@ -402,8 +405,25 @@ OD.applyPrefs = (p = OD.prefs) => {
     root.style.setProperty('--brand', a); root.style.setProperty('--brand-d', dark ? mix(a, 255, .12) : mix(a, 0, .15)); root.style.setProperty('--on-brand', lum(a) > .3 ? '#0b1020' : '#fff');
   }
   $('.shell')?.classList.toggle('collapsed', p.sidebar === 'collapsed');
+  OD.syncThemeButton();
   try { localStorage.setItem('od_prefs', JSON.stringify(p)); } catch (e) { /* ignore */ }
 };
+/* The header button shows the theme you would switch TO: a sun while the screen is dark, a moon while it is light. */
+/* Pager bar: OD.pager({ page, pages, total, size }, 'act-name'). Buttons call OD.acts[act](el) with data-page. */
+OD.pager = (m, act, sizes = [25, 50, 100, 200]) => {
+  const first = m.total ? (m.page - 1) * m.size + 1 : 0, last = Math.min(m.total, m.page * m.size);
+  const win = []; for (let i = Math.max(1, m.page - 2); i <= Math.min(m.pages, m.page + 2); i++) win.push(i);
+  const b = (label, pg, { dis, cur, aria } = {}) => `<button type="button" class="btn sm ${cur ? 'primary' : ''}" data-act="${act}" data-page="${pg}" ${dis ? 'disabled' : ''} ${cur ? 'aria-current="page"' : ''} aria-label="${aria || 'Page ' + label}">${label}</button>`;
+  return `<nav class="pager" aria-label="Pagination"><span class="muted">${m.total ? `${first.toLocaleString()}–${last.toLocaleString()} of ${m.total.toLocaleString()}` : 'No entries'}</span><span class="grow"></span>
+    <label class="muted">Per page <select data-change="${act}-size" aria-label="Rows per page" style="width:auto;padding:3px 8px">${sizes.map(n => `<option ${n === m.size ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    ${b('«', 1, { dis: m.page <= 1, aria: 'First page' })}${b('‹', m.page - 1, { dis: m.page <= 1, aria: 'Previous page' })}${win[0] > 1 ? '<span class="muted">…</span>' : ''}${win.map(i => b(i, i, { cur: i === m.page })).join('')}${win[win.length - 1] < m.pages ? '<span class="muted">…</span>' : ''}${b('›', m.page + 1, { dis: m.page >= m.pages, aria: 'Next page' })}${b('»', m.pages, { dis: m.page >= m.pages, aria: 'Last page' })}</nav>`;
+};
+OD.syncThemeButton = () => {
+  const b = $('[data-act=theme]'); if (!b) return;
+  const dark = getComputedStyle(document.documentElement).colorScheme.includes('dark');
+  b.innerHTML = OD.icon(dark ? 'sun' : 'moon'); b.title = dark ? 'Switch to light theme' : 'Switch to dark theme'; b.setAttribute('aria-label', b.title);
+};
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if ((OD.prefs.theme || 'system') === 'system') OD.applyPrefs(); });
 OD.savePrefs = async patch => { const p = { ...OD.prefs, ...patch }; OD.applyPrefs(p); if (token) await OD.api('/auth/prefs', { method: 'PUT', body: p }).catch(() => {}); };
 try { OD.prefs = JSON.parse(localStorage.getItem('od_prefs') || '{}') || {}; } catch (e) { OD.prefs = {}; }
 OD.applyPrefs();

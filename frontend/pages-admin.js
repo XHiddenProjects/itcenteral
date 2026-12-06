@@ -24,7 +24,7 @@ async function paintTickets() {
 }
 async function paintKb(q = '') {
   const rows = await api('/kb?q=' + encodeURIComponent(q));
-  $('#hd-pane').innerHTML = `<div class="toolbar"><input id="kbq" data-live="kb-search" placeholder="Search articles…" value="${esc(q)}" aria-label="Search knowledge base"><span class="grow"></span>${OD.can('technician') ? btn('New article', 'kb-new', { icon: 'plus', cls: 'primary' }) : ''}</div>
+  $('#hd-pane').innerHTML = `<div class="toolbar"><input id="kbq" data-live="kb-search" placeholder="Search articles…" value="${esc(q)}" aria-label="Search knowledge base"><span class="grow"></span>${OD.can('technician') ? btn('New article', 'kb-new', { icon: 'plus', cls: 'primary' }) + btn('Add starter articles', 'kb-starter', { icon: 'book', extra: 'title="Adds how-to articles about using ITCenteral; existing articles are kept"' }) : ''}</div>
   <div class="card">${table([{ h: 'Title', f: r => `<b>${esc(r.title)}</b>` }, { h: 'Tags', f: r => (r.tags || '').split(',').filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('') }, { h: 'Author', f: r => esc(r.author) }, { h: 'Updated', f: r => fmt.ago(r.updated) }], rows, { empty: 'No articles yet', rowAttr: r => `data-act="kb-open" data-id="${r.id}"` })}</div>`;
   const i = $('#kbq'); if (i && q) { i.focus(); i.setSelectionRange(q.length, q.length); }
 }
@@ -48,6 +48,7 @@ Object.assign(OD.acts, {
   'hd-del': el => OD.confirm('Delete this ticket permanently?', async () => { await api('/tickets/' + el.dataset.id, { method: 'DELETE' }); $$('.overlay').forEach(o => o.remove()); paintTickets(); }, { ok: 'Delete' }),
   'kb-search': el => paintKb(el.value),
   'kb-new': () => kbModal({}),
+  'kb-starter': async () => { const r = await api('/kb/starter', { method: 'POST' }); OD.toast(r.added ? `${r.added} starter articles added` : 'The starter articles are already there', 'ok'); paintKb(); },
   'kb-open': async el => { const a = (await api('/kb')).find(x => x.id === +el.dataset.id); OD.modal({ title: a.title, wide: true, footer: false, body: `<div class="muted" style="margin-bottom:10px">${esc(a.author)} · updated ${fmt.date(a.updated)}</div><div class="md" id="kbview"></div>${OD.can('technician') ? `<div class="mt">${btn('Edit', 'kb-edit', { id: a.id, icon: 'edit' })} ${btn('Delete', 'kb-del', { id: a.id, icon: 'trash', cls: 'danger' })}</div>` : ''}` }); OD.md.show($('#kbview'), a.body); },
   'kb-edit': async el => { const a = (await api('/kb')).find(x => x.id === +el.dataset.id); $$('.overlay').forEach(o => o.remove()); kbModal(a); },
   'kb-del': el => OD.confirm('Delete this article?', async () => { await api('/kb/' + el.dataset.id, { method: 'DELETE' }); $$('.overlay').forEach(o => o.remove()); paintKb(); }, { ok: 'Delete' }),

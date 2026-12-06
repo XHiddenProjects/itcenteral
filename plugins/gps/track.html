@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Device tracking</title>
+<style>body{font:16px system-ui,sans-serif;margin:0;padding:24px;background:#f4f6fa;color:#172033;max-width:520px;margin-inline:auto}
+@media (prefers-color-scheme:dark){body{background:#0f1729;color:#e8eefb}.box{background:#1b2440!important}button{background:#7fa6ff!important;color:#0f1729!important}}
+.box{background:#fff;border-radius:12px;padding:18px;margin-top:14px}h1{font-size:1.3rem}button{font:inherit;font-weight:700;padding:10px 16px;border:0;border-radius:9px;background:#2456d6;color:#fff;cursor:pointer}
+.alert{background:#fde7e5;color:#8a1c12;padding:12px;border-radius:8px;font-weight:700}</style></head>
+<body><h1>Device tracking</h1>
+<p>Keep this page open to share this device's location with your IT team. Nothing is sent until you start.</p>
+<div class="box"><button id="go" type="button">Start sharing location</button> <button id="stop" type="button" hidden>Stop</button>
+<p id="st" role="status" aria-live="polite">Not sharing.</p><div id="lock" class="alert" hidden></div></div>
+<script src="track.js"></script></body></html>

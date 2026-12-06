@@ -118,7 +118,7 @@ async function boot() {
         OD.me = await api('/auth/me');
         try { OD.applyPrefs({ ...OD.prefs, ...(await api('/auth/prefs')) }); } catch (e) { /* defaults */ }
         if (!OD.navExtra.length) await loadPlugins();
-        OD.applyPrefs(); shell(); OD.startLive();
+        OD.applyPrefs(); shell(); OD.syncThemeButton(); OD.startLive();
         if (OD.me.mfa_enroll_required && OD.path()[0] !== 'settings') history.replaceState({}, '', '/settings/account');
         return OD.render();
       } catch (e) { OD.setToken(null); }

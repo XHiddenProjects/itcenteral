@@ -17,7 +17,7 @@ EDITORS = ("markdown", "blocks", "diagram")
 DEFAULT_SETTINGS = {
     "default_editor": "markdown", "editors": list(EDITORS), "allow_protection": True, "unlock_minutes": 30,
     "min_password_length": 8, "mermaid_theme": "default", "allow_export": True, "protect_new_spaces": False,
-    "versions_kept": 30, "autosave": True,
+    "versions_kept": 30, "autosave": True, "allow_publishing": True,
 }
 
 
@@ -86,7 +86,8 @@ def _check_pw(pw: str | None) -> str:
 def _pub_space(s: dict) -> dict:
     n = db.one("SELECT COUNT(*) n FROM doc_pages WHERE space_id=?", (s["id"],))["n"]
     return {"id": s["id"], "name": s["name"], "description": s["description"], "icon": s["icon"], "editor": s["editor"],
-            "protected": bool(s["pw_hash"]), "pages": n, "updated": s["updated"]}
+            "protected": bool(s["pw_hash"]), "pages": n, "updated": s["updated"],
+            "published": bool(s.get("published")), "slug": s.get("slug"), "published_at": s.get("published_at"), "pub_index": bool(s.get("pub_index"))}
 
 
 # --------------------------------------------------------------------------- settings
@@ -106,6 +107,7 @@ class DocSettings(BaseModel):
     protect_new_spaces: bool = False
     versions_kept: int = Field(30, ge=1, le=200)
     autosave: bool = True
+    allow_publishing: bool = True
 
 
 @router.put("/settings")
@@ -154,6 +156,9 @@ def edit_space(sid: int, body: SpaceIn, request: Request, user: dict = Depends(r
         vals["pw_hash"] = None
     elif body.password:
         vals["pw_hash"] = _check_pw(body.password)
+        if s.get("published"):  # a password and a public address contradict each other: the password wins
+            vals["published"] = 0
+            hooks.emit("docs.unpublished", {"space_id": sid, "name": s["name"], "reason": "password set"})
     db.update("doc_spaces", sid, **vals)
     log(user, "docs_space_edit", body.name)
     return {"ok": True}
@@ -200,7 +205,7 @@ def unlock_page(pid: int, body: UnlockIn, user: dict = Depends(current_user)):
 def _meta(p: dict) -> dict:
     return {"id": p["id"], "space_id": p["space_id"], "parent_id": p["parent_id"], "title": p["title"], "position": p["position"],
             "tags": p["tags"], "editor": p["editor"], "protected": bool(p["pw_hash"]), "author": p["author"],
-            "updated": p["updated"], "version": p["version"]}
+            "updated": p["updated"], "version": p["version"], "hide_public": bool(p.get("hide_public"))}
 
 
 @router.get("/spaces/{sid}/pages")
@@ -222,6 +227,7 @@ def get_page(pid: int, request: Request, user: dict = Depends(current_user)):
 
 
 class PageIn(BaseModel):
+    hide_public: Optional[bool] = None
     space_id: Optional[int] = None
     parent_id: Optional[int] = None
     title: str = Field(min_length=1, max_length=200)
@@ -268,7 +274,8 @@ def add_page(body: PageIn, request: Request, user: dict = Depends(require("techn
     pos = body.position if body.position is not None else (db.one("SELECT COALESCE(MAX(position),0)+1 n FROM doc_pages WHERE space_id=? AND parent_id IS ?", (s["id"], body.parent_id))["n"])
     pid = db.insert("doc_pages", space_id=s["id"], parent_id=body.parent_id, title=body.title, body=body.body,
                     blocks=json.dumps(body.blocks) if body.blocks is not None else None, editor=body.editor, tags=body.tags, position=pos,
-                    pw_hash=_check_pw(body.password) if body.password else None, author=user["username"], created=now(), updated=now())
+                    pw_hash=_check_pw(body.password) if body.password else None, author=user["username"], created=now(), updated=now(),
+                    hide_public=int(bool(body.hide_public)))
     db.update("doc_spaces", s["id"], updated=now())
     log(user, "docs_page_create", body.title)
     hooks.emit("docs.saved", {"page_id": pid, "title": body.title, "space_id": s["id"], "new": True})
@@ -290,6 +297,8 @@ def edit_page(pid: int, body: PageIn, request: Request, user: dict = Depends(req
                 tags=body.tags, parent_id=body.parent_id, updated=now(), version=p["version"] + 1, author=user["username"])
     if body.position is not None:
         vals["position"] = body.position
+    if body.hide_public is not None:
+        vals["hide_public"] = int(body.hide_public)
     if body.remove_password:
         vals["pw_hash"] = None
     elif body.password:
@@ -359,3 +368,145 @@ def search(q: str, request: Request, user: dict = Depends(current_user)):
         snippet = p["body"][max(0, i - 40): i + 100].replace("\n", " ") if i >= 0 else ""
         out.append({**_meta(p), "space_name": p["space_name"], "snippet": snippet})
     return out[:40]
+
+
+# --------------------------------------------------------------------------- publishing
+# A published space is readable by anyone who can reach the server, without signing in, at /docs/<slug>.
+# Password-protected spaces and pages, and pages marked "hide from published site", are never part of it.
+import re as _re
+
+RESERVED_SLUGS = {"api", "new", "settings", "search", "assets", "static", "admin", "login", "portal", "docs", "index"}
+_SLUG = _re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])$")
+
+
+def slugify(name: str) -> str:
+    s = _re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60].strip("-")
+    return s
+
+
+def valid_slug(slug: str) -> str:
+    if not _SLUG.match(slug or "") or "--" in slug:
+        raise HTTPException(400, "The address can use lowercase letters, numbers and single hyphens (2-60 characters)")
+    if not _re.search(r"[a-z]", slug):
+        raise HTTPException(400, "The address must contain at least one letter")  # purely numeric addresses belong to the editor's own links
+    if slug in RESERVED_SLUGS:
+        raise HTTPException(400, f"“{slug}” is reserved; choose another address")
+    return slug
+
+
+class PublishIn(BaseModel):
+    slug: Optional[str] = Field(None, max_length=60)
+    indexing: bool = False  # let search engines list it
+
+
+@router.post("/spaces/{sid}/publish")
+def publish_space(sid: int, body: PublishIn, request: Request, user: dict = Depends(require("technician"))):
+    if not settings()["allow_publishing"]:
+        raise HTTPException(403, "Publishing is turned off in the documentation settings")
+    s = _space(sid)
+    _require_access(request, user, s)
+    if s["pw_hash"]:
+        raise HTTPException(400, "A password-protected space cannot be published. Remove its password first (a public space is readable by everyone).")
+    slug = valid_slug(body.slug or s.get("slug") or slugify(s["name"]))
+    clash = db.one("SELECT id FROM doc_spaces WHERE slug=? AND id<>?", (slug, sid))
+    if clash:
+        raise HTTPException(409, f"The address /docs/{slug} is already used by another space")
+    db.update("doc_spaces", sid, slug=slug, published=1, pub_index=int(body.indexing), published_at=now())
+    log(user, "docs_publish", s["name"], f"/docs/{slug}")
+    hooks.emit("docs.published", {"space_id": sid, "name": s["name"], "slug": slug, "path": f"/docs/{slug}"})
+    return {"slug": slug, "path": f"/docs/{slug}", "published": True}
+
+
+@router.delete("/spaces/{sid}/publish")
+def unpublish_space(sid: int, request: Request, user: dict = Depends(require("technician"))):
+    s = _space(sid)
+    _require_access(request, user, s)
+    db.update("doc_spaces", sid, published=0)  # the slug stays reserved for this space, so the address is not handed to someone else
+    log(user, "docs_unpublish", s["name"])
+    hooks.emit("docs.unpublished", {"space_id": sid, "name": s["name"], "reason": "unpublished"})
+    return {"published": False}
+
+
+def published_space(slug: str) -> dict | None:
+    s = db.one("SELECT * FROM doc_spaces WHERE slug=? AND published=1 AND pw_hash IS NULL", (slug,))
+    return s
+
+
+def public_pages(space_id: int) -> list[dict]:
+    """Pages visible on the public site: not protected, not hidden, and no protected/hidden ancestor."""
+    rows = db.q("SELECT * FROM doc_pages WHERE space_id=? ORDER BY COALESCE(parent_id,0), position, title COLLATE NOCASE", (space_id,))
+    by_id = {r["id"]: r for r in rows}
+
+    def ok(r: dict, depth: int = 0) -> bool:
+        if r["pw_hash"] or r.get("hide_public"):
+            return False
+        pid = r["parent_id"]
+        return pid is None or (depth < 50 and pid in by_id and ok(by_id[pid], depth + 1))
+    return [r for r in rows if ok(r)]
+
+
+pub_router = APIRouter(prefix="/api/public/docs", tags=["public docs"])
+_hits: dict[str, list[float]] = {}
+
+
+def _rate(request: Request) -> None:
+    """Anonymous endpoints: at most 240 requests a minute per address."""
+    ip = request.client.host if request.client else "?"
+    t = time.time()
+    q = [x for x in _hits.get(ip, []) if x > t - 60]
+    if len(q) >= 240:
+        raise HTTPException(429, "Too many requests, try again in a minute")
+    q.append(t)
+    _hits[ip] = q
+    if len(_hits) > 5000:
+        for k in [k for k, v in _hits.items() if not v or v[-1] < t - 60]:
+            _hits.pop(k, None)
+
+
+def _public_space_or_404(slug: str) -> dict:
+    s = published_space(slug)
+    if not s:
+        raise HTTPException(404, "Not found")
+    return s
+
+
+@pub_router.get("/{slug}")
+def public_space(slug: str, request: Request):
+    _rate(request)
+    s = _public_space_or_404(slug)
+    return {"name": s["name"], "description": s["description"], "slug": slug, "updated": s["updated"], "indexing": bool(s.get("pub_index")),
+            "pages": [{"id": p["id"], "parent_id": p["parent_id"], "title": p["title"], "position": p["position"], "updated": p["updated"]} for p in public_pages(s["id"])]}
+
+
+@pub_router.get("/{slug}/pages/{pid}")
+def public_page(slug: str, pid: int, request: Request):
+    _rate(request)
+    s = _public_space_or_404(slug)
+    p = next((x for x in public_pages(s["id"]) if x["id"] == pid), None)
+    if not p:
+        raise HTTPException(404, "Not found")
+    body = p["body"] or ""
+    if p["editor"] == "diagram":
+        body = "```mermaid\n" + body + "\n```"
+    return {"id": p["id"], "title": p["title"], "body": body, "tags": p["tags"], "updated": p["updated"], "author": p["author"]}
+
+
+@pub_router.get("/{slug}/search")
+def public_search(slug: str, q: str, request: Request):
+    _rate(request)
+    s = _public_space_or_404(slug)
+    q = q.strip()[:100].lower()
+    if len(q) < 2:
+        return []
+    out = []
+    for p in public_pages(s["id"]):
+        hay = ((p["title"] or "") + "\n" + (p["body"] or "")).lower()
+        i = hay.find(q)
+        if i < 0:
+            continue
+        body = p["body"] or ""
+        j = max(0, body.lower().find(q) - 60)
+        out.append({"id": p["id"], "title": p["title"], "snippet": body[j:j + 160].replace("\n", " ")})
+        if len(out) >= 30:
+            break
+    return out

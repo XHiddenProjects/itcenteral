@@ -167,7 +167,7 @@ def test_run_script_is_admin_only_and_audited(client, admin, tech, device_id):
     assert client.post(f"/api/devices/{device_id}/script", headers=tech, json={"script": "echo hi"}).status_code == 403
     r = client.post(f"/api/devices/{device_id}/script", headers=admin, json={"script": "echo itcenteral-ok"})
     assert r.json()["output"].strip() == "itcenteral-ok"
-    log = client.get("/api/audit", headers=admin).json()
+    log = client.get("/api/audit?q=run_script&size=50", headers=admin).json()["rows"]
     assert any(a["action"] == "run_script" and "itcenteral-ok" in a["detail"] for a in log)
 
 

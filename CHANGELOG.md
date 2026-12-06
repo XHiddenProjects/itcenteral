@@ -3,6 +3,34 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.9] - 2026-12-06
+
+### Added
+
+- **GPS & anti-theft plugin** (built in, off until an administrator enables it under Settings → Plugins). An OpenStreetMap map (pan, zoom, fit) shows each device as a bubble with its accuracy circle, a dashed location trail and live/idle/stolen state, and it refreshes as new fixes arrive. Phones and laptops share their location by opening a tracking page (`/plugin-assets/gps/track.html#<token>`), or an MDM/script can post to `/api/pub/gps/report`. Technicians can also set a location by hand. **Mark stolen** makes the device lock itself every time it reports (every 15 seconds while stolen), shows an optional message, and tries to lock reachable Windows, Linux and macOS devices immediately. Events `gps.location`, `gps.stolen` and `gps.recovered` are available to webhooks and plugins.
+- **Plugin routes:** server-side plugins can expose endpoints with `api.route()` at `/api/x/<id>/...` (role checked by the server) or `/api/pub/<id>/...` (the plugin authenticates the caller, for example with a device token). First-party plugins can declare `trusted_builtin` so they do not need the global Python-plugins switch.
+- **Publish a documentation space** at `{url}/docs/<space-name>`: a read-only public site with search and navigation, `noindex` by default, with per-page "hide from the published site". Protected spaces cannot be published.
+- **Syntax highlighting** for code blocks in the Markdown, block and published views, offline and with escaped output only.
+- **Enrolment commands** for macOS, Linux and Windows, filled in with the server address.
+- **Generate certificate** button (Settings → Server): creates a self-signed ECDSA certificate with the right names and fills in the paths.
+- **Starter knowledge base** (14 articles) installed once on first start, or on demand from Knowledge base.
+- **Audit log pagination**, search and actor filter.
+
+### Fixed
+
+- Mermaid diagrams: the full Mermaid syntax now works. Diagrams run in Mermaid's `loose` mode (HTML in labels, icons, click links), the drawn SVG is still sanitised before it is attached, and labels measured at zero size are redrawn as plain SVG text.
+- `InvalidToken` crash on `/api/ad/users` when `vault.key` does not match stored secrets: a clear message now names the vault key and tells you to re-enter the secrets.
+- WinRM errors were hidden by `'WinRMConnector' object has no attribute 'device'`; the real self-signed certificate hint is shown again.
+- Dashboard KPI bars no longer overlap the sub-text.
+- The light/dark toggle icon now reflects the current theme.
+- Ticket portal email is validated with custom rules (clear inline messages) on both the browser and the server.
+
+### Security
+
+- Public documentation is anonymous and read-only, rate limited, and never includes protected or hidden pages. Document passwords remain an access barrier, not encryption.
+- GPS tokens are random, shown once and stored only as SHA-256 hashes; reports are throttled per address; stolen-mode locking is best effort (see `SECURITY.md`).
+- Mermaid `loose` mode is paired with the sanitiser (scripts, frames, `on*` handlers and `javascript:` links removed) and the existing CSP (`script-src 'self'`).
+
 ## [0.0.8] - 2026-12-05
 
 ### Fixed
@@ -164,6 +192,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.9]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.9
 [0.0.8]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.8
 [0.0.7]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.7
 [0.0.6]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.6

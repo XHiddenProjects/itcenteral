@@ -59,7 +59,7 @@ def test_tickets_and_kb(client, tech, viewer):
 
 
 def test_portal_disabled_by_default(client):
-    r = client.post("/api/portal/tickets", json={"name": "a", "email": "a@b.c", "title": "hello", "body": "x"})
+    r = client.post("/api/portal/tickets", json={"name": "a", "email": "a@example.com", "title": "hello", "body": "x"})
     assert r.status_code == 404
 
 

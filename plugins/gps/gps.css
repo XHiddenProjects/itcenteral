@@ -1,0 +1,25 @@
+.gps-wrap{display:grid;grid-template-columns:minmax(0,2fr) minmax(280px,1fr);gap:16px;align-items:start}
+.gps-col{display:grid;gap:16px;min-width:0}
+@media (max-width:900px){.gps-wrap{grid-template-columns:minmax(0,1fr)}}
+.gps-box{position:relative;height:min(62vh,560px);min-height:320px;overflow:hidden;background:#e5e3df;cursor:grab;touch-action:none}.gps-box:active{cursor:grabbing}
+.gps-tiles,.gps-over{position:absolute;inset:0}.gps-over{pointer-events:none}.gps-over .gps-pin{pointer-events:auto}
+.gps-tile{position:absolute;left:0;top:0;width:256px;height:256px;max-width:none;user-select:none}
+.gps-credit{position:absolute;right:0;bottom:0;font-size:10px;line-height:1;padding:3px 5px;background:rgba(255,255,255,.7);color:#333;text-decoration:none;border-radius:4px 0 0 0}.gps-credit:hover{background:#fff;text-decoration:underline}
+.gps-map{display:block;user-select:none}
+.gps-trail{fill:none;stroke:#2456d6;stroke-width:3;opacity:.85;stroke-linejoin:round;stroke-dasharray:7 5}
+.gps-pin{cursor:pointer;outline:none}
+.gps-dot{fill:#2456d6;stroke:#fff;stroke-width:2}
+.gps-pin.live .gps-dot{fill:var(--ok)}.gps-pin.old .gps-dot{fill:var(--muted)}
+.gps-pin.stolen .gps-dot{fill:var(--crit)}
+.gps-pulse{fill:none;stroke:var(--ok);stroke-width:1.5;opacity:0}
+.gps-pin.live .gps-pulse{animation:gps-pulse 2.4s ease-out infinite}
+.gps-pin.stolen .gps-pulse{stroke:var(--crit);animation:gps-pulse 1.2s ease-out infinite}
+.gps-pin:focus-visible .gps-dot,.gps-pin.sel .gps-dot{stroke:var(--focus);stroke-width:3}
+.gps-acc{fill:var(--brand);opacity:.12;stroke:var(--brand);stroke-width:.5}
+.gps-lab{font-size:12px;fill:#172033;paint-order:stroke;stroke:#fff;stroke-width:3px;font-family:inherit;font-weight:700}
+@keyframes gps-pulse{0%{opacity:.8;transform:scale(.3);transform-box:fill-box;transform-origin:center}100%{opacity:0;transform:scale(2.2);transform-box:fill-box;transform-origin:center}}
+@media (prefers-reduced-motion:reduce){.gps-pin .gps-pulse{animation:none!important}}
+.gps-kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0 0 10px}.gps-kv dt{color:var(--muted)}.gps-kv dd{margin:0;font-family:var(--mono)}
+.gps-alert{background:var(--crit-bg);color:var(--crit);border-radius:8px;padding:8px 10px;font-weight:600}
+.gps-actions{display:flex;gap:8px;flex-wrap:wrap}
+[data-row]{cursor:pointer}[data-row].sel{background:var(--panel2);box-shadow:inset 3px 0 var(--brand)}

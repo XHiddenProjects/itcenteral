@@ -37,6 +37,11 @@ EVENTS = {
     "user.login": "A user signed in",
     "user.mfa": "A user enabled or disabled MFA",
     "docs.saved": "A documentation page was saved",
+    "docs.published": "A documentation space was published to a public address",
+    "docs.unpublished": "A documentation space was taken offline",
+    "gps.location": "A device reported or was given a new location (GPS plugin)",
+    "gps.stolen": "A device was marked stolen (GPS plugin)",
+    "gps.recovered": "A device was marked recovered (GPS plugin)",
     "plugin.changed": "A plugin was enabled, disabled or installed",
 }
 

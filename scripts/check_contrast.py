@@ -14,7 +14,7 @@ def ratio(a, b):
     x, y = sorted((lum(a), lum(b)), reverse=True); return (x + .05) / (y + .05)
 TEXT = [("text", "bg"), ("text", "panel"), ("text", "panel2"), ("muted", "bg"), ("muted", "panel"), ("muted", "panel2"), ("muted", "gray-bg"), ("brand", "panel"), ("brand", "bg"),
         ("on-brand", "brand"), ("on-brand", "brand-d"), ("crit", "crit-bg"), ("high", "high-bg"), ("med", "med-bg"), ("low", "low-bg"), ("ok", "ok-bg"), ("crit", "panel"),
-        ("side-text", "side"), ("side-muted", "side"), ("side-text", "side2"), ("kev-text", "kev-bg"), ("code-text", "code-bg")]
+        ("side-text", "side"), ("side-muted", "side"), ("side-text", "side2"), ("kev-text", "kev-bg"), ("code-text", "code-bg")] + [(f"tk-{k}", "code-bg") for k in ("c", "s", "n", "k", "l", "f", "a", "v", "add", "del")]
 UI = [("border-strong", "panel"), ("focus", "panel"), ("focus", "bg")]
 bad = 0
 for name, t in themes.items():

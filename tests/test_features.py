@@ -367,3 +367,222 @@ def test_path_traversal_is_refused(client, admin):
         deploy.file_path("../../etc/passwd")
     from app.main import _static_file
     assert _static_file("../backend/app/main.py") is None and _static_file("app.css") is not None
+
+
+def test_unreadable_secret_is_a_clear_error_not_a_crash(client, admin, monkeypatch):
+    """A secret sealed with another vault key used to surface as a raw InvalidToken traceback (HTTP 500)."""
+    from cryptography.fernet import Fernet
+    from app import ad, db, security
+    blob = Fernet(Fernet.generate_key()).encrypt(b'{"p":"x"}')  # sealed with some other key
+    with pytest.raises(Exception) as ei:
+        security.unseal(blob)
+    assert "vault.key" in str(ei.value) and type(ei.value).__name__ == "VaultError"
+    monkeypatch.setattr(ad, "get_config", lambda: {"server": "dc.example", "port": 389, "use_ssl": False, "bind_user": "u", "bind_password": blob.decode()})
+    r = client.get("/api/ad/users?q=a", headers=admin)
+    assert r.status_code == 400 and "vault.key" in r.json()["detail"]
+
+
+def test_enrolment_urls_and_enrol(client, admin, viewer):
+    assert client.get("/api/enroll/urls", headers=viewer).status_code == 403
+    r = client.get("/api/enroll/urls", headers={**admin, "Host": "itc.corp.example:8443"}).json()
+    assert r["urls"][0] == "http://itc.corp.example:8443" and "listens_on_loopback" in r
+    loop = client.get("/api/enroll/urls", headers={**admin, "Host": "127.0.0.1:8787"}).json()
+    assert not any("127.0.0.1" in u for u in loop["urls"])  # a loopback address is useless to other machines
+    tok = client.post("/api/enroll/token", headers=admin).json()["token"]
+    assert client.post("/api/enroll", json={"token": "wrong", "name": "x", "os_family": "linux"}).status_code == 403
+    assert tok.startswith("enr_")
+
+
+def test_winrm_failure_is_reported_as_connect_error_with_a_hint(monkeypatch):
+    """A self-signed WinRM certificate used to crash with AttributeError ('device') and hide the real cause."""
+    import requests
+    from app import connectors
+    dev = {"address": "10.9.9.9", "protocol": "winrm-https", "port": None, "os_family": "windows"}
+    c = connectors.WinRMConnector(dev, {"username": "u", "password": "p"})
+
+    class Boom:
+        def run_ps(self, script):
+            raise requests.exceptions.SSLError("CERTIFICATE_VERIFY_FAILED self-signed certificate")
+    c.sess = Boom()
+    with pytest.raises(connectors.ConnectError) as ei:
+        c.run("whoami")
+    assert "self-signed" in str(ei.value) and "Allow self-signed" in str(ei.value)
+
+
+@pytest.mark.parametrize("addr,ok", [("name@company.com", True), ("first.last+tag@sub.example.co.uk", True), ("a@b", False), ("a@b.c", False), ("a b@c.com", False),
+                                     ("a..b@c.com", False), (".a@c.com", False), ("a@-c.com", False), ("a@c..com", False), ("a@c.com\nBcc: x@y.com", False),
+                                     ("Name <a@c.com>", False), ("a@@c.com", False), (" a@c.com", False), ("", False)])
+def test_email_validation_rules(addr, ok):
+    from app.validate import valid_email
+    assert valid_email(addr) is ok
+
+
+def test_portal_rejects_bad_email_with_a_field_error(client, admin):
+    client.put("/api/settings/portal", headers=admin, json={"enabled": True})
+    from app import db, security
+    db.set_setting("portal_enabled", True)
+    security._fail.clear()
+    bad = client.post("/api/portal/tickets", json={"name": "Ann", "email": "ann@localhost", "title": "Printer", "body": "x"})
+    assert bad.status_code == 422 and "valid email" in bad.text
+    ok = client.post("/api/portal/tickets", json={"name": "Ann", "email": "ann@example.com", "title": "Printer", "body": "x"})
+    assert ok.status_code == 200, ok.text
+
+
+def test_generated_certificate_is_loadable_and_covers_the_names(client, admin, viewer, tmp_path, monkeypatch):
+    import ssl
+    from cryptography import x509
+    from app import tlsgen
+    monkeypatch.setattr(tlsgen, "TLS_DIR", tmp_path / "tls")
+    assert client.post("/api/settings/server/certificate", headers=viewer, json={"names": ["x"]}).status_code == 403
+    d = client.get("/api/settings/server/certificate", headers=admin).json()
+    assert "localhost" in d["names"] and d["days"] == 825
+    r = client.post("/api/settings/server/certificate", headers=admin, json={"names": ["itc.corp.example", "10.1.2.3", "localhost"], "days": 30})
+    assert r.status_code == 200, r.text
+    r = r.json()
+    ssl.create_default_context(ssl.Purpose.CLIENT_AUTH).load_cert_chain(r["tls_cert"], r["tls_key"])  # the pair matches and is valid PEM
+    san = x509.load_pem_x509_certificate(r["cert_pem"].encode()).extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert "itc.corp.example" in san.get_values_for_type(x509.DNSName) and "10.1.2.3" in [str(i) for i in san.get_values_for_type(x509.IPAddress)]
+    import os, stat
+    assert os.stat(r["tls_key"]).st_mode & (stat.S_IRWXG | stat.S_IRWXO) == 0 or os.name == "nt"  # key is private
+    assert "BEGIN" not in json.dumps({k: v for k, v in r.items() if k != "cert_pem"})            # the private key itself is never returned
+    for bad in (["bad name!"], [], ["-x.com"]):
+        assert client.post("/api/settings/server/certificate", headers=admin, json={"names": bad}).status_code == 400
+    # the saved pair is accepted by the server settings validation
+    base = {"host": "127.0.0.1", "port": 8765, "session_hours": 12, "workers": 4, "allow_public_scan": False, "log_level": "INFO"}
+    assert client.put("/api/settings/server", headers=admin, json={**base, "tls_cert": r["tls_cert"], "tls_key": r["tls_key"]}).status_code == 200
+
+
+def test_starter_knowledge_base(client, admin, viewer):
+    from app import db, kb_seed
+    kb_seed.seed_once()  # first run: an empty knowledge base gets the starter articles
+    titles = {a["title"] for a in client.get("/api/kb", headers=admin).json()}
+    assert {t for t, _, _ in kb_seed.ARTICLES} <= titles and len(kb_seed.ARTICLES) >= 10
+    assert client.post("/api/kb/starter", headers=viewer).status_code == 403
+    assert client.post("/api/kb/starter", headers=admin).json() == {"added": 0}   # nothing duplicated
+    db.run("DELETE FROM kb WHERE title=?", ("Roles and who can do what",))
+    assert client.post("/api/kb/starter", headers=admin).json() == {"added": 1}
+    hits = client.get("/api/kb?q=winrm", headers=admin).json()
+    assert any("Windows" in h["title"] for h in hits)
+    kb_seed.seed_once()  # never re-seeds once it has run, so deleting articles on purpose sticks
+
+
+# ----------------------------------------------------------------------------------------------- published docs
+def _mkspace(client, admin, name="Public Handbook"):
+    sid = client.post("/api/docs/spaces", headers=admin, json={"name": name}).json()["id"]
+    page = lambda title, body, parent=None, **kw: client.post("/api/docs/pages", headers=admin, json={"space_id": sid, "title": title, "body": body, "parent_id": parent, **kw}).json()["id"]
+    return sid, page
+
+
+def test_publish_docs_space_end_to_end(client, admin, viewer):
+    sid, page = _mkspace(client, admin)
+    home = page("Welcome", "# Hi\n\n```bash\necho hello\n```\n")
+    child = page("Child", "child body", home)
+    draft = page("Draft", "secret draft", hide_public=True)
+    kid_of_draft = page("Under draft", "x", draft)
+    locked = page("Locked", "locked text", password="a-long-doc-password")
+    assert client.get("/api/public/docs/public-handbook").status_code == 404           # nothing is public until published
+    assert client.post(f"/api/docs/spaces/{sid}/publish", headers=viewer, json={}).status_code == 403
+    r = client.post(f"/api/docs/spaces/{sid}/publish", headers=admin, json={})
+    assert r.status_code == 200 and r.json()["path"] == "/docs/public-handbook", r.text
+    # anonymous, no Authorization header
+    idx = client.get("/api/public/docs/public-handbook")
+    assert idx.status_code == 200
+    ids = {p["id"] for p in idx.json()["pages"]}
+    assert ids == {home, child}, ids                                                   # hidden, protected and orphaned-under-hidden pages are absent
+    assert client.get(f"/api/public/docs/public-handbook/pages/{home}").json()["body"].startswith("# Hi")
+    for hidden in (draft, kid_of_draft, locked):
+        assert client.get(f"/api/public/docs/public-handbook/pages/{hidden}").status_code == 404
+    hits = client.get("/api/public/docs/public-handbook/search?q=secret").json()
+    assert hits == [] and client.get("/api/public/docs/public-handbook/search?q=child").json()[0]["id"] == child
+    # the public address serves the viewer shell; numeric and unknown addresses are still the signed-in app
+    pub = client.get("/docs/public-handbook/1-welcome")
+    assert pub.status_code == 200 and "pd-main" in pub.text and pub.headers["x-robots-tag"].startswith("noindex")
+    assert "pd-main" not in client.get("/docs/1/2").text and "pd-main" not in client.get("/docs/not-a-space").text
+    # a password on the space takes it offline, and a protected space cannot be published
+    assert client.put(f"/api/docs/spaces/{sid}", headers=admin, json={"name": "Public Handbook", "password": "a-long-doc-password"}).status_code == 200
+    assert client.get("/api/public/docs/public-handbook").status_code == 404
+    assert client.post(f"/api/docs/spaces/{sid}/publish", headers=admin, json={}).status_code in (400, 423)
+
+
+def test_publish_slug_rules_and_unpublish(client, admin):
+    sid, _ = _mkspace(client, admin, "Slug Test")
+    for bad in ("Bad Slug", "123", "api", "a", "--x", "UPPER", "x" * 70, "a b"):
+        assert client.post(f"/api/docs/spaces/{sid}/publish", headers=admin, json={"slug": bad}).status_code in (400, 422), bad
+    assert client.post(f"/api/docs/spaces/{sid}/publish", headers=admin, json={"slug": "slug-test", "indexing": True}).status_code == 200
+    assert "x-robots-tag" not in client.get("/docs/slug-test").headers                  # indexing allowed on request
+    other, _ = _mkspace(client, admin, "Another")
+    assert client.post(f"/api/docs/spaces/{other}/publish", headers=admin, json={"slug": "slug-test"}).status_code == 409
+    assert client.delete(f"/api/docs/spaces/{sid}/publish", headers=admin).status_code == 200
+    assert client.get("/api/public/docs/slug-test").status_code == 404
+
+
+def test_publishing_can_be_switched_off(client, admin):
+    sid, _ = _mkspace(client, admin, "Off Switch")
+    cur = client.get("/api/docs/settings", headers=admin).json()
+    assert client.put("/api/docs/settings", headers=admin, json={**cur, "allow_publishing": False}).status_code == 200
+    assert client.post(f"/api/docs/spaces/{sid}/publish", headers=admin, json={}).status_code == 403
+    client.put("/api/docs/settings", headers=admin, json={**cur, "allow_publishing": True})
+
+
+def test_audit_log_is_paged_and_filterable(client, admin, viewer):
+    from app import db
+    assert client.get("/api/audit", headers=viewer).status_code == 403
+    for i in range(130):
+        db.run("INSERT INTO audit(ts,actor,action,target,detail,ip) VALUES(?,?,?,?,?,?)", (1000 + i, "zed" if i % 2 else "amy", "bulk_test", f"t{i}", "50% done_ok" if i == 7 else "", "10.0.0.1"))
+    m = client.get("/api/audit?page=1&size=50", headers=admin).json()
+    assert len(m["rows"]) == 50 and m["size"] == 50 and m["total"] >= 130 and m["pages"] == -(-m["total"] // 50)
+    assert m["rows"][0]["id"] > m["rows"][-1]["id"]                                    # newest first
+    last = client.get(f"/api/audit?page={m['pages']}&size=50", headers=admin).json()
+    assert last["page"] == m["pages"] and 0 < len(last["rows"]) <= 50
+    assert client.get("/api/audit?page=9999&size=50", headers=admin).json()["page"] == m["pages"]   # out of range clamps
+    assert client.get("/api/audit?size=100000", headers=admin).json()["size"] == 200                 # page size is capped
+    assert client.get("/api/audit?page=-3", headers=admin).json()["page"] == 1
+    z = client.get("/api/audit?actor=zed&size=200", headers=admin).json()
+    assert z["total"] == 65 and all(r["actor"] == "zed" for r in z["rows"])
+    assert client.get("/api/audit?q=t129", headers=admin).json()["rows"][0]["target"] == "t129"
+    assert client.get("/api/audit?q=50%25 done_ok", headers=admin).json()["total"] == 1             # % and _ are literal, not wildcards
+    assert client.get("/api/audit?q=%25", headers=admin).json()["total"] == 1
+
+
+# ----------------------------------------------------------------------------------------------- GPS plugin
+def test_gps_plugin(client, admin, viewer, tech):
+    from app import security
+    # off until enabled, even though it ships with the app
+    assert client.get("/api/x/gps/devices", headers=admin).status_code == 404
+    assert client.put("/api/plugins/gps/enabled", headers=admin, json={"enabled": True}).status_code == 200
+    d = client.post("/api/devices", headers=admin, json={"name": "gps-phone", "address": "10.77.12.34", "os_family": "android"}).json()
+    assert "id" in d, d
+    did = d["id"]
+    assert client.get("/api/x/gps/devices", headers=viewer).status_code == 200
+    # viewers cannot change anything
+    assert client.post(f"/api/x/gps/devices/{did}/token", headers=viewer, json={}).status_code == 403
+    assert client.post(f"/api/x/gps/devices/{did}/location", headers=tech, json={"lat": 91, "lon": 0}).status_code == 400
+    assert client.post(f"/api/x/gps/devices/{did}/location", headers=tech, json={"lat": 51.5, "lon": -0.12}).status_code == 200
+    tok = client.post(f"/api/x/gps/devices/{did}/token", headers=tech, json={}).json()["token"]
+    assert tok.startswith("gpt_")
+    security._fail.clear()
+    assert client.post("/api/pub/gps/report", headers={"X-Device-Token": "gpt_nope"}, json={}).status_code == 401
+    r = client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={"lat": 40.7, "lon": -74.0, "acc": 12})
+    assert r.status_code == 200 and r.json()["saved"] and not r.json()["lock"]
+    assert client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={"lat": "x", "lon": 1}).status_code == 400
+    row = [x for x in client.get("/api/x/gps/devices", headers=viewer).json()["devices"] if x["id"] == did][0]
+    assert row["fix"]["lat"] == 40.7 and row["has_token"] and not row["stolen"]
+    assert len(client.get(f"/api/x/gps/devices/{did}/trail", headers=viewer).json()["trail"]) == 2
+    # anti-theft: the next report tells the device to lock
+    assert client.post(f"/api/x/gps/devices/{did}/stolen", headers=tech, json={"stolen": True, "message": "Call 555"}).json()["stolen"]
+    r = client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).json()
+    assert r["lock"] and r["message"] == "Call 555" and r["interval"] < 60
+    client.post(f"/api/x/gps/devices/{did}/stolen", headers=tech, json={"stolen": False})
+    assert not client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).json()["lock"]
+    # map tiles are allowed by the CSP only while the plugin is on
+    assert "tile.openstreetmap.org" in client.get("/plugin-assets/gps/track.js").headers["content-security-policy"]
+    # the tracking page and its script are served only while the plugin is on
+    assert client.get("/plugin-assets/gps/track.html").status_code == 200
+    assert client.get("/plugin-assets/gps/track.js").status_code == 200
+    assert client.get("/plugin-assets/gps/../../main.py").status_code in (400, 404)
+    # plugin routes are not reachable once disabled
+    client.put("/api/plugins/gps/enabled", headers=admin, json={"enabled": False})
+    assert client.get("/api/x/gps/devices", headers=admin).status_code == 404
+    assert client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).status_code == 404
+    assert client.get("/plugin-assets/gps/track.html").status_code == 404
+    assert "tile.openstreetmap.org" not in client.get("/").headers["content-security-policy"]

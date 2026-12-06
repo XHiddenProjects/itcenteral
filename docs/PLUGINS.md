@@ -86,3 +86,24 @@ def register(api):
 - Only install code you have read. A handler that raises an error is logged and skipped; it never stops the server.
 
 Static plugins (themes, UI scripts) run in the browser of whoever is signed in, with that user's permissions. Treat them with the same care.
+
+## Plugin routes (server side)
+
+A Python plugin can expose HTTP endpoints from `register(api)`:
+
+```python
+def register(api):
+    def hello(ctx):                       # ctx: user, params, query, body (parsed JSON), headers, ip
+        return {"hi": ctx["user"]["username"], "id": ctx["params"]["id"]}
+    api.route("GET", "things/{id}", hello, auth="viewer")      # -> /api/x/<plugin-id>/things/<id>
+    api.route("POST", "report", report, auth="public")          # -> /api/pub/<plugin-id>/report
+```
+
+- `auth` is `viewer`, `technician` or `admin`; the server checks the signed-in user's role before calling you. `public` skips sign-in, so the handler must authenticate the caller itself (for example by a hashed device token) and should use `security.throttle_check` / `throttle_fail`.
+- Handlers return JSON-serialisable data. Raise `app.errors.UserError` for a message shown to the user. Bodies are limited to 200 KB.
+- Routes exist only while the plugin is enabled and loaded. Define an optional `unload()` to clean up.
+- First-party plugins inside the application may set `"trusted_builtin": true` in `plugin.json` so they run without *Allow Python plugins*. Plugins you install yourself never get this.
+
+## GPS & anti-theft plugin
+
+Enable **GPS & anti-theft** in Settings → Plugins. Open it from the sidebar, select a device and choose **Connect device** to get a one-time token, the tracking page address for phones and laptops, and a `curl` command for scripts or MDM. The device's report returns `{"stolen": bool, "lock": bool, "message": "..."}`: a script should lock the screen when `lock` is true. See `SECURITY.md` for the limits of anti-theft.

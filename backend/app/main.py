@@ -15,13 +15,15 @@ from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from . import (actions, ad, collectors, compliance, connectors, db, deploy, hooks, live, logsetup, mfa, mobile, names, network, ops,
                plugins, routes_account, routes_admin, routes_docs, security, updater, vulns)
 from .config import APP_NAME, FRONTEND_DIR, HOST, PORT, TLS_CERT, TLS_KEY
 from .deps import dev_or_404, log, now
 from .errors import UserError, diagnose, public_message
+from .validate import valid_email
+from . import kb_seed
 from .security import current_user, require
 from .version import __version__
 
@@ -34,6 +36,7 @@ HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-:]{0,253}[A-Za-z0-9])?$")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init()
+    kb_seed.seed_once()
     plugins.reload_python()
     ops.start_scheduler()
     if not db.one("SELECT 1 FROM users LIMIT 1"):
@@ -44,6 +47,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=APP_NAME, version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(routes_account.router)
 app.include_router(routes_admin.router)
+app.include_router(routes_docs.pub_router)  # anonymous, read-only: published documentation
 app.include_router(routes_admin.assets_router)  # /plugin-assets/... (no /api prefix)
 app.include_router(routes_docs.router)
 
@@ -54,7 +58,8 @@ async def security_headers(request: Request, call_next):
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "no-referrer"
-    resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+    img = "'self' data:" + (" https://tile.openstreetmap.org" if "gps" in plugins.enabled_ids() else "")  # map tiles, only while the GPS plugin is on
+    resp.headers["Content-Security-Policy"] = (f"default-src 'self'; img-src {img}; style-src 'self' 'unsafe-inline'; "
                                                "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
     if request.url.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
@@ -230,6 +235,15 @@ class UserIn(BaseModel):
     password: Optional[str] = None
     role: Literal["viewer", "technician", "admin"] = "viewer"
     email: Optional[str] = None
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v):
+        if v in (None, ""):
+            return None
+        if not valid_email(v.strip()):
+            raise ValueError("Enter a valid email address, for example name@company.com")
+        return v.strip()
     disabled: bool = False
 
 
@@ -751,6 +765,14 @@ def kb_add(body: KBIn, user: dict = Depends(require("technician"))):
     return {"id": db.insert("kb", author=user["username"], created=now(), updated=now(), **body.model_dump())}
 
 
+@app.post("/api/kb/starter")
+def kb_starter(user: dict = Depends(require("technician"))):
+    """Add the built-in how-to articles (articles with the same title are left alone)."""
+    n = kb_seed.install(user["username"])
+    log(user, "kb_starter", "", f"{n} added")
+    return {"added": n}
+
+
 @app.put("/api/kb/{kid}")
 def kb_edit(kid: int, body: KBIn, user: dict = Depends(require("technician"))):
     db.update("kb", kid, updated=now(), **body.model_dump())
@@ -765,10 +787,17 @@ def kb_del(kid: int, user: dict = Depends(require("technician"))):
 
 # --- optional public self-service portal (disabled by default)
 class PortalIn(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[^<>\r\n]+$")
     email: str = Field(min_length=3, max_length=120)
     title: str = Field(min_length=3, max_length=200)
     body: str = Field(max_length=5000)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        if not valid_email(v.strip()):
+            raise ValueError("Enter a valid email address, for example name@company.com")
+        return v.strip()
 
 
 @app.post("/api/portal/tickets")
@@ -1181,8 +1210,24 @@ def task(tid: int, user: dict = Depends(current_user)):
 
 
 @app.get("/api/audit")
-def audit_log(limit: int = 300, user: dict = Depends(require("admin"))):
-    return db.q("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (min(limit, 2000),))
+def audit_log(page: int = 1, size: int = 50, q: str = "", actor: str = "", user: dict = Depends(require("admin"))):
+    """One page of the audit trail, newest first, so a long history never loads all at once."""
+    size = max(10, min(size, 200))
+    where, args = [], []
+    if q.strip():
+        like = "%" + q.strip()[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where.append("(actor LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\' OR target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\' OR ip LIKE ? ESCAPE '\\')")
+        args += [like] * 5
+    if actor.strip():
+        where.append("actor = ?")
+        args.append(actor.strip()[:80])
+    cond = (" WHERE " + " AND ".join(where)) if where else ""
+    total = db.one(f"SELECT COUNT(*) n FROM audit{cond}", tuple(args))["n"]
+    pages = max(1, -(-total // size))
+    page = max(1, min(page, pages))
+    rows = db.q(f"SELECT * FROM audit{cond} ORDER BY id DESC LIMIT ? OFFSET ?", (*args, size, (page - 1) * size))
+    return {"rows": rows, "total": total, "page": page, "pages": pages, "size": size,
+            "actors": [r["actor"] for r in db.q("SELECT DISTINCT actor FROM audit WHERE actor IS NOT NULL ORDER BY actor LIMIT 200")]}
 
 
 def _csv_cell(v):
@@ -1271,6 +1316,27 @@ def _static_file(rel: str):
     if not full.startswith(base + os.sep):
         return None
     return Path(full) if os.path.isfile(full) else None
+
+
+def _spa():
+    index = _static_file("index.html")
+    if not index:
+        raise HTTPException(404, "UI not found")
+    return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/docs/{slug}", include_in_schema=False)
+@app.get("/docs/{slug}/{rest:path}", include_in_schema=False)
+def published_docs(slug: str, rest: str = ""):
+    """Published documentation at /docs/<space-name>. Numeric addresses (/docs/3/12) and unknown names are the signed-in app."""
+    sp = None if slug.isdigit() else routes_docs.published_space(slug)
+    shell = _static_file("docs-public.html")
+    if not sp or not shell:
+        return _spa()
+    headers = {"Cache-Control": "no-cache"}
+    if not sp.get("pub_index"):
+        headers["X-Robots-Tag"] = "noindex, nofollow"
+    return FileResponse(shell, headers=headers)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

@@ -101,7 +101,8 @@ PANES.server = async p => {
     <div class="grid g2"><div class="card"><div class="hd"><h2>Network</h2></div><div class="bd">
       ${fld('Listen address (host)', 'host', { req: true, v: 'host', hint: '127.0.0.1 = this computer only, 0.0.0.0 = all interfaces.' })}${fld('Port', 'port', { type: 'number', req: true, v: 'port' })}
       ${fld('HTTPS certificate file (PEM)', 'tls_cert', { v: 'max:500', ph: '/path/fullchain.pem' })}${fld('HTTPS private key file', 'tls_key', { v: 'max:500', ph: '/path/privkey.pem' })}
-      <p class="hint">${s.tls_active ? badge('HTTPS on', 'ok') : badge('HTTP', 'unknown')} Provide both files to serve HTTPS directly, or keep HTTP behind a TLS reverse proxy.</p></div></div>
+      <div class="gap" style="margin:-4px 0 8px">${btn('Generate self-signed certificate', 'cert-gen', { icon: 'lock', extra: it.tls_cert.source === 'env' || it.tls_key.source === 'env' ? 'disabled title="Locked by an environment variable"' : '' })}</div>
+      <p class="hint">${s.tls_active ? badge('HTTPS on', 'ok') : badge('HTTP', 'unknown')} Provide both files to serve HTTPS directly, generate a self-signed pair with the button above, or keep HTTP behind a TLS reverse proxy. Browsers warn about self-signed certificates until you trust the certificate on each computer; for production use a certificate from your own CA or a public one.</p></div></div>
     <div class="card"><div class="hd"><h2>Behaviour</h2></div><div class="bd">
       ${fld('Sign-in session length (hours)', 'session_hours', { type: 'number', v: 'range:1-720' })}${fld('Worker processes', 'workers', { type: 'number', v: 'range:1-128' })}${fld('Log level', 'log_level', { opts: ['DEBUG', 'INFO', 'WARNING', 'ERROR'] })}
       ${fld('Allow scanning public IP ranges', 'allow_public_scan', { type: 'checkbox' })}</div></div></div>
@@ -111,6 +112,22 @@ PANES.server = async p => {
 };
 const DESK = !!(window.itcenteralDesktop && window.itcenteralDesktop.restart);   // the desktop app can restart itself
 Object.assign(OD.acts, {
+  'cert-gen': async () => {
+    const d = await api('/settings/server/certificate');
+    OD.modal({ title: 'Generate a self-signed certificate', ok: 'Generate', body: `<p class="hint">Creates a certificate and private key in the data folder (the key is readable only by the account running ITCenteral). Nothing changes until you save the settings and restart.</p>
+      ${field('Host names and IP addresses it should cover (one per line)', 'names', { type: 'textarea', value: d.names.join('\n'), rows: 5, req: true, hint: 'Filled in from this computer. Add the DNS name people type into the browser, if any.' })}
+      ${field('Valid for (days)', 'days', { type: 'number', value: d.days, v: 'required,range:1-825', hint: 'Browsers refuse certificates valid for more than 825 days.' })}`,
+      onOk: async m => { const f = OD.formData(m), names = (f.names || '').split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+        const r = await api('/settings/server/certificate', { method: 'POST', body: { names, days: +f.days } });
+        const set = (n, v) => { const i = pane().querySelector(`[name=${n}]`); if (i) { i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); } };
+        set('tls_cert', r.tls_cert); set('tls_key', r.tls_key);
+        const url = URL.createObjectURL(new Blob([r.cert_pem], { type: 'application/x-pem-file' }));
+        OD.modal({ title: 'Certificate created', footer: false, body: `<div class="banner ok">${icon('check')}<div>The certificate and key paths were filled in. Press <b>Save</b>, then restart, to switch HTTPS on.</div></div>
+          <dl class="kv"><dt>Covers</dt><dd class="mono">${esc(r.names.join(', '))}</dd><dt>Expires</dt><dd>${esc(new Date(r.not_after).toLocaleDateString())}</dd><dt>SHA-256</dt><dd class="mono" style="word-break:break-all">${esc(r.sha256)}</dd><dt>Certificate</dt><dd class="mono">${esc(r.tls_cert)}</dd><dt>Private key</dt><dd class="mono">${esc(r.tls_key)}</dd></dl>
+          <p class="hint">Self-signed: browsers will warn until the certificate is trusted. Download it to install it as a trusted certificate on the computers that use ITCenteral. Compare the SHA-256 above with what the browser shows before trusting it.</p>
+          <div class="mt gap"><a class="btn primary" href="${url}" download="itcenteral.crt">${icon('download')} Download certificate</a><button class="btn" data-close>Close</button></div>` });
+      } });
+  },
   'srv-app-restart': () => OD.confirm('Restart ITCenteral now? The window closes and reopens with the new settings.', () => window.itcenteralDesktop.restart(), { ok: 'Restart', danger: false }),
   'srv-save': async () => { if (!OD.validate(pane())) return; const f = OD.formData(pane()), cur = pane()._s.items;
     const body = { host: f.host.trim(), port: +f.port, session_hours: +f.session_hours, workers: +f.workers, allow_public_scan: !!f.allow_public_scan, log_level: f.log_level, tls_cert: f.tls_cert || '', tls_key: f.tls_key || '' };
@@ -135,7 +152,7 @@ PANES.discovery = async p => {
       <div class="row2">${field('Credential for Linux/macOS hosts', 'cred_unix', { value: c.cred_unix || '', opts: copt })}${field('Credential for Windows hosts', 'cred_windows', { value: c.cred_windows || '', opts: copt })}</div>
       <div class="gap">${btn('Save', 'live-save', { cls: 'primary' })}${btn('Run now', 'live-run', { icon: 'play' })}</div></div></div>
     <div class="grid" style="align-content:start">${card('Last run', `<dl class="kv"><dt>When</dt><dd>${st.last_run ? fmt.date(st.last_run) : 'not yet'}</dd><dt>Ranges</dt><dd class="mono">${esc((st.ranges || []).join(', ') || '—')}</dd><dt>Hosts found</dt><dd>${st.found}</dd><dt>Added</dt><dd>${st.added}</dd><dt>Error</dt><dd>${st.error ? badge(st.error, 'fail') : '—'}</dd></dl>`)}
-      ${card('Self-enrolment', `<p class="muted">Let a machine register itself when it comes online: it calls the enrolment endpoint with a token, and ITCenteral adds it using its source IP address. Mobile devices use per-device check-in tokens instead.</p>${r.enroll.enabled ? `<p>${badge('token active', 'ok')}</p><div class="gap">${btn('Rotate token', 'enr-new', { icon: 'refresh' })}${btn('Turn off', 'enr-off', { cls: 'danger' })}</div>` : btn('Create enrolment token', 'enr-new', { icon: 'key', cls: 'primary' })}`)}</div></div>`;
+      ${card('Self-enrolment', `<p class="muted">Let a machine register itself when it comes online: it calls the enrolment endpoint with a token, and ITCenteral adds it using its source IP address. Mobile devices use per-device check-in tokens instead.</p>${r.enroll.enabled ? `<p>${badge('token active', 'ok')}</p><div class="gap">${btn('Show commands', 'enr-cmds', { icon: 'terminal' })}${btn('Rotate token', 'enr-new', { icon: 'refresh' })}${btn('Turn off', 'enr-off', { cls: 'danger' })}</div>` : btn('Create enrolment token', 'enr-new', { icon: 'key', cls: 'primary' })}`)}</div></div>`;
 };
 Object.assign(OD.acts, {
   'live-save': async () => { const f = OD.formData(pane()), ranges = (f.ranges || '').split(/[\n,]+/).map(x => x.trim()).filter(Boolean), bad = ranges.find(x => OD.validators.cidr(x) !== true);
@@ -143,9 +160,41 @@ Object.assign(OD.acts, {
     await api('/live', { method: 'PUT', body: { enabled: f.enabled, interval_s: +f.interval_s, ranges, auto_add: f.auto_add, cred_unix: f.cred_unix ? +f.cred_unix : null, cred_windows: f.cred_windows ? +f.cred_windows : null } }); OD.toast('Saved', 'ok'); reload(); },
   'live-run': async () => { await api('/live/run', { method: 'POST' }); OD.toast('Discovery started — new hosts appear live', 'ok'); setTimeout(reload, 4000); },
   'enr-off': () => OD.confirm('Turn off self-enrolment?', async () => { await api('/enroll/token', { method: 'DELETE' }); reload(); }, { ok: 'Turn off' }),
-  'enr-new': async () => { const r = await api('/enroll/token', { method: 'POST' }); const cmd = `curl -sS -X POST ${location.origin}/api/enroll -H 'Content-Type: application/json' -d '{"token":"${r.token}","name":"$(hostname)","os_family":"linux"}'`;
-    OD.modal({ title: 'Enrolment token', footer: false, body: `<div class="banner warn">${icon('alert')}<div>Shown once. Anyone with this token can add a device from their IP address. Rotate it to revoke.</div></div><div class="secret-box">${esc(r.token)}</div><h3 class="mt">Example (Linux)</h3><pre class="out">${esc(cmd)}</pre><div class="mt gap"><button class="btn primary" data-act="copy-text" data-text="${esc(r.token)}">${icon('copy')} Copy token</button><button class="btn" data-close>Done</button></div>` }); reload(); },
+  'enr-new': async () => { const r = await api('/enroll/token', { method: 'POST' }); await enrolModal(r.token); reload(); },
+  'enr-cmds': () => enrolModal(''),
+  'enr-copy-cmd': el => { const t = $('#enr-cmd', el.closest('.modal, [role=dialog]'))?.textContent || ''; navigator.clipboard?.writeText(t).then(() => OD.toast('Command copied', 'ok'), () => OD.toast('Copy failed: select the text and copy it by hand', 'err')); },
 });
+
+/* Enrolment: ready-to-run commands per operating system, with this server's reachable address and the token filled in. */
+const shq = v => `'${String(v).replace(/'/g, `'\\''`)}'`, psq = v => `'${String(v).replace(/'/g, "''")}'`;
+function enrolCmd(os, url, token, insecure) {
+  const t = token || '<ENROLMENT-TOKEN>', u = url.replace(/\/+$/, '') + '/api/enroll', k = insecure && /^https:/.test(u);
+  if (os === 'windows') return `${k ? '[System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }\n' : ''}Invoke-RestMethod -Method Post -Uri ${psq(u)} -ContentType 'application/json' -Body (@{ token = ${psq(t)}; name = $env:COMPUTERNAME; os_family = 'windows' } | ConvertTo-Json)`;
+  const host = os === 'macos' ? '$(scutil --get LocalHostName 2>/dev/null || hostname -s)' : '$(hostname -s)';
+  return `curl -fsS${k ? 'k' : ''} -X POST ${shq(u)} -H 'Content-Type: application/json' -d "{\\"token\\":\\"${t}\\",\\"name\\":\\"${host}\\",\\"os_family\\":\\"${os}\\"}"`;
+}
+async function enrolModal(token) {
+  let info = { urls: [], listens_on_loopback: false, tls: false, port: 8787 };
+  try { info = await api('/enroll/urls'); } catch (e) { /* fall back to the address in the browser */ }
+  const urls = info.urls.length ? info.urls : [location.origin], OSES = [['linux', 'Linux'], ['macos', 'macOS'], ['windows', 'Windows (PowerShell)']];
+  const m = OD.modal({ title: token ? 'Enrolment token created' : 'Enrolment commands', footer: false, body: `
+    ${token ? `<div class="banner warn">${icon('alert')}<div>The token is shown only now. Anyone who has it can add a device from their IP address. Rotate it to revoke.</div></div>` : ''}
+    ${info.listens_on_loopback ? `<div class="banner warn">${icon('alert')}<div>This server only listens on this computer (127.0.0.1), so other machines cannot reach it. Set the listen address to <b>0.0.0.0</b> under Settings → Server and restart, then use the commands below.</div></div>` : ''}
+    ${field('Server address the devices will use', 'enr_url', { value: urls[0], v: 'url', hint: urls.length > 1 ? 'Other addresses of this server: ' + urls.slice(1).join(', ') : 'Edit if devices reach this server through a different name or a reverse proxy.' })}
+    ${field('Enrolment token', 'enr_tok', { value: token, ph: 'Paste your token (it is not stored here)', attrs: 'autocomplete="off" spellcheck="false"' })}
+    ${/^https:/.test(urls[0]) ? field('This server uses a self-signed certificate', 'enr_insecure', { type: 'checkbox', hint: 'Adds an option that skips certificate checks. Only use it on a network you trust: the token is sent without verifying the server.' }) : ''}
+    <div class="tabs" role="tablist" id="enr-tabs">${OSES.map(([k, l], i) => `<button type="button" role="tab" class="${i ? '' : 'active'}" data-os="${k}">${l}</button>`).join('')}</div>
+    <pre class="out" id="enr-cmd" style="white-space:pre-wrap;word-break:break-all"></pre>
+    <p class="hint">Run it on the machine you want to add. It registers using its own IP address and computer name, and appears in Devices right away. Windows: run PowerShell; Linux and macOS: run in a terminal.</p>
+    <div class="mt gap">${token ? `<button type="button" class="btn" data-act="copy-text" data-text="${esc(token)}">${icon('copy')} Copy token</button>` : ''}<button type="button" class="btn primary" data-act="enr-copy-cmd">${icon('copy')} Copy command</button><button type="button" class="btn" data-close>Done</button></div>` });
+  const root = document.querySelector('.modal, [role=dialog]') || document;
+  let os = 'linux';
+  const draw = () => { const g = n => ($(`[name=${n}]`, root) || {}).value, ins = $('[name=enr_insecure]', root);
+    $('#enr-cmd', root).textContent = enrolCmd(os, g('enr_url') || urls[0], (g('enr_tok') || '').trim(), ins && ins.checked); };
+  root.addEventListener('input', draw); root.addEventListener('change', draw);
+  $('#enr-tabs', root).addEventListener('click', e => { const b = e.target.closest('[data-os]'); if (!b) return; os = b.dataset.os; $$('#enr-tabs button', root).forEach(x => x.classList.toggle('active', x === b)); draw(); });
+  draw();
+}
 
 /* ============================================================ mobile thresholds */
 PANES.mobile = async p => {
@@ -223,8 +272,22 @@ OD.acts['log-auto'] = el => { clearInterval(LOGT); if (el.checked) LOGT = setInt
 OD.acts['log-dl'] = async () => { const r = await api(`/logs?lines=1000&q=${encodeURIComponent($('#lq').value)}&level=${$('#ll').value}`); OD.saveBlob(new Blob([r.lines.join('\n') + '\n'], { type: 'text/plain' }), 'itcenteral.log'); };
 
 /* ============================================================ audit */
+let AU = { page: 1, size: 50, q: '', actor: '' }, auT = null;
+async function paintAudit() {
+  const m = await api(`/audit?page=${AU.page}&size=${AU.size}&q=${encodeURIComponent(AU.q)}&actor=${encodeURIComponent(AU.actor)}`);
+  AU.page = m.page;
+  const t = $('#au-body'); if (!t) return;
+  t.innerHTML = table([{ h: 'Time', cls: 'nowrap', f: r => fmt.date(r.ts) }, { h: 'Actor', f: r => esc(r.actor) }, { h: 'Action', f: r => `<span class="mono">${esc(r.action)}</span>` }, { h: 'Target', f: r => esc(r.target) }, { h: 'Detail', f: r => `<span class="muted">${esc((r.detail || '').slice(0, 140))}</span>` }, { h: 'IP', f: r => `<span class="mono">${esc(r.ip)}</span>` }], m.rows, { empty: 'No matching entries' }) + OD.pager(m, 'au-page');
+  const sel = $('#au-actor'); if (sel && sel.options.length <= 1) sel.innerHTML = `<option value="">All people</option>` + m.actors.map(a => `<option ${a === AU.actor ? 'selected' : ''}>${esc(a)}</option>`).join('');
+}
 PANES.audit = async p => {
-  const rows = await api('/audit?limit=400');
-  p.innerHTML = `<div class="card">${table([{ h: 'Time', cls: 'nowrap', f: r => fmt.date(r.ts) }, { h: 'Actor', f: r => esc(r.actor) }, { h: 'Action', f: r => `<span class="mono">${esc(r.action)}</span>` }, { h: 'Target', f: r => esc(r.target) }, { h: 'Detail', f: r => `<span class="muted">${esc((r.detail || '').slice(0, 140))}</span>` }, { h: 'IP', f: r => `<span class="mono">${esc(r.ip)}</span>` }], rows)}</div>`;
+  p.innerHTML = `<div class="card"><div class="gap" style="padding:12px 14px;flex-wrap:wrap"><input type="search" id="au-q" data-live="au-search" placeholder="Search actor, action, target, detail or IP…" aria-label="Search the audit log" value="${esc(AU.q)}" style="max-width:380px"><select id="au-actor" data-change="au-actor" aria-label="Filter by person" style="width:auto"><option value="">All people</option></select></div><div id="au-body"><div class="empty">Loading…</div></div></div>`;
+  await paintAudit();
 };
+Object.assign(OD.acts, {
+  'au-page': el => { AU.page = +el.dataset.page || 1; paintAudit(); },
+  'au-page-size': el => { AU.size = +el.value; AU.page = 1; paintAudit(); },
+  'au-search': el => { clearTimeout(auT); auT = setTimeout(() => { AU.q = el.value.trim(); AU.page = 1; paintAudit(); }, 300); },
+  'au-actor': el => { AU.actor = el.value; AU.page = 1; paintAudit(); },
+});
 })();

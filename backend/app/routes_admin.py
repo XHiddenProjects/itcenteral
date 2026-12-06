@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import config, db, hooks, live, logsetup, mobile, names, plugins, security, updater
+from . import config, db, hooks, live, logsetup, mobile, names, plugins, security, tlsgen, updater
 from .config import FROZEN
 from .deps import dev_or_404, log, now
 from .security import current_user, require
@@ -76,6 +76,25 @@ def save_server_settings(body: ServerIn, user: dict = Depends(require("admin")))
     if body.host in ("0.0.0.0", "::", "*") and not body.tls_cert:
         warn.append("Listening on all interfaces without HTTPS. Add a certificate or put a TLS reverse proxy in front.")
     return {"ok": True, "locked_by_environment": locked, "warnings": warn, "restart_required": True}
+
+
+class CertIn(BaseModel):
+    names: list[str] = Field(max_length=25)
+    days: int = Field(825, ge=1, le=825)
+
+
+@router.get("/settings/server/certificate")
+def cert_defaults(user: dict = Depends(require("admin"))):
+    """Pre-filled values for the certificate generator: this computer's names and addresses."""
+    return {"names": tlsgen.default_names(_lan_ips()), "days": 825, "current": {"tls_cert": config.TLS_CERT, "tls_key": config.TLS_KEY}}
+
+
+@router.post("/settings/server/certificate")
+def cert_generate(body: CertIn, user: dict = Depends(require("admin"))):
+    """Create a self-signed certificate and key in the data folder. Nothing is switched on until the admin saves and restarts."""
+    res = tlsgen.generate(body.names, body.days)
+    log(user, "tls_certificate_generated", res["tls_cert"], ", ".join(res["names"]))
+    return res
 
 
 @router.post("/settings/server/restart")
@@ -236,6 +255,42 @@ def remove_plugin(pid: str, user: dict = Depends(require("admin"))):
 assets_router = APIRouter()
 
 
+async def _plugin_call(pid: str, rest: str, request: Request, public: bool):
+    """Dispatch to a route a plugin registered with api.route(). Role checks happen here, not in the plugin."""
+    hit = plugins.find_route(pid, request.method, rest, public)
+    if not hit:
+        raise HTTPException(404, "Not found")
+    handler, auth, params = hit
+    user = None
+    if auth != "public":
+        user = current_user(request)
+        if security.ROLES.get(user["role"], 0) < security.ROLES[auth]:
+            raise HTTPException(403, f"Requires {auth} role")
+    body = None
+    if request.method in ("POST", "PUT"):
+        raw = await request.body()
+        if len(raw) > 200_000:
+            raise HTTPException(413, "Request too large")
+        try:
+            body = json.loads(raw) if raw else {}
+        except ValueError:
+            raise HTTPException(400, "Body must be JSON")
+    ctx = {"user": user, "params": params, "query": dict(request.query_params), "body": body,
+           "headers": request.headers, "ip": request.client.host if request.client else "?"}
+    import asyncio
+    return await asyncio.to_thread(handler, ctx)
+
+
+@router.api_route("/x/{pid}/{rest:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
+async def plugin_route(pid: str, rest: str, request: Request):
+    return await _plugin_call(pid, rest, request, False)
+
+
+@router.api_route("/pub/{pid}/{rest:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
+async def plugin_public_route(pid: str, rest: str, request: Request):
+    return await _plugin_call(pid, rest, request, True)
+
+
 @assets_router.get("/plugin-assets/{pid}/{rel:path}", include_in_schema=False)
 def plugin_asset(pid: str, rel: str):
     f = plugins.asset_path(pid, rel)
@@ -289,6 +344,43 @@ def enroll_token(user: dict = Depends(require("admin"))):
     db.set_setting("enroll_token_hash", hashlib.sha256(tok.encode()).hexdigest())
     log(user, "enroll_token_rotate")
     return {"token": tok}
+
+
+def _lan_ips() -> list[str]:
+    """IPv4 addresses other machines could use to reach this server (no packets are sent)."""
+    found: list[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # TEST-NET address: only selects the outgoing interface
+            found.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        found += [a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    out: list[str] = []
+    for ip in found:
+        if ip not in out and not ip.startswith(("127.", "169.254.", "0.")):
+            out.append(ip)
+    return out
+
+
+@router.get("/enroll/urls")
+def enroll_urls(request: Request, user: dict = Depends(require("admin"))):
+    """Addresses a device can use to reach this server, so enrolment commands come pre-filled with a working URL."""
+    scheme = "https" if (config.TLS_CERT and config.TLS_KEY) else "http"
+    urls: list[str] = []
+    host = (request.headers.get("host") or "").strip()
+    if host and not re.match(r"^(localhost|127\.|\[::1\]|0\.0\.0\.0)", host):  # the address the admin is using right now (also right behind a proxy)
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        urls.append(f"{proto}://{host}")
+    for ip in _lan_ips():
+        u = f"{scheme}://{ip}:{config.PORT}"
+        if u not in urls:
+            urls.append(u)
+    loop = config.HOST in ("127.0.0.1", "localhost", "::1")
+    return {"urls": urls, "listens_on_loopback": loop, "tls": scheme == "https", "port": config.PORT}
 
 
 @router.delete("/enroll/token")

@@ -28,7 +28,7 @@ def _why(e: BaseException) -> str:
     try:
         import requests
         if isinstance(e, requests.exceptions.SSLError):
-            return "TLS certificate could not be validated (lab hosts: enable 'Allow self-signed certificate')"
+            return "the device's TLS certificate is not trusted (it is self-signed or from an unknown authority). Edit the device and tick 'Allow self-signed certificate', or install the device's certificate authority on this server"
         if isinstance(e, (requests.exceptions.ConnectTimeout, requests.exceptions.ReadTimeout)):
             return "connection timed out"
         if isinstance(e, requests.exceptions.ConnectionError):
@@ -145,6 +145,7 @@ class WinRMConnector:
         import winrm
         if not cred:
             raise ConnectError("No credential assigned to this device")
+        self.device = device  # used in log messages when a request fails
         port = device.get("port") or (5986 if device["protocol"] == "winrm-https" else 5985)
         scheme = "https" if device["protocol"] == "winrm-https" else "http"
         transport = cred.get("transport", "ntlm")
