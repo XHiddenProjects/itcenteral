@@ -545,12 +545,13 @@ def test_audit_log_is_paged_and_filterable(client, admin, viewer):
 
 
 # ----------------------------------------------------------------------------------------------- GPS plugin
-def _img_src(resp) -> list[str]:
-    """The sources listed in the img-src directive of a response's Content-Security-Policy."""
+def _img_hosts(resp) -> list:
+    """Exact host names listed in the img-src directive of a response's Content-Security-Policy."""
+    from urllib.parse import urlparse
     for part in resp.headers["content-security-policy"].split(";"):
         toks = part.split()
         if toks and toks[0] == "img-src":
-            return toks[1:]
+            return [urlparse(t).hostname for t in toks[1:] if "://" in t]
     return []
 
 
@@ -584,7 +585,7 @@ def test_gps_plugin(client, admin, viewer, tech):
     client.post(f"/api/x/gps/devices/{did}/stolen", headers=tech, json={"stolen": False})
     assert not client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).json()["lock"]
     # map tiles are allowed by the CSP only while the plugin is on
-    assert "https://tile.openstreetmap.org" in _img_src(client.get("/plugin-assets/gps/track.js"))
+    assert _img_hosts(client.get("/plugin-assets/gps/track.js")) == ["tile.openstreetmap.org"]
     # the tracking page and its script are served only while the plugin is on
     assert client.get("/plugin-assets/gps/track.html").status_code == 200
     assert client.get("/plugin-assets/gps/track.js").status_code == 200
@@ -594,4 +595,4 @@ def test_gps_plugin(client, admin, viewer, tech):
     assert client.get("/api/x/gps/devices", headers=admin).status_code == 404
     assert client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).status_code == 404
     assert client.get("/plugin-assets/gps/track.html").status_code == 404
-    assert "https://tile.openstreetmap.org" not in _img_src(client.get("/"))
+    assert _img_hosts(client.get("/")) == []
