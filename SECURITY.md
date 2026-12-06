@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 0.0.x, 0.0.9) | Yes |
+| Latest release (currently 0.0.x, 0.0.10) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
@@ -30,6 +30,7 @@ Installers are **unsigned** unless the maintainers configure code-signing secret
 - **Plugins:** static plugins (themes, UI scripts) run in the browser with the signed-in user's permissions. Python plugins run inside the server with full server privileges, are **off by default**, and can never be installed from the browser. Only install plugins you have read. See `docs/PLUGINS.md`.
 - **Published documentation:** a published space is readable by anyone who can reach the server, without signing in. Protected spaces cannot be published, protected and hidden pages and their children are never served, responses carry `X-Robots-Tag: noindex` unless you opt in, and requests are rate limited. Publishing is a setting administrators can switch off. Do not publish anything you would not put on a public website.
 - **GPS and anti-theft plugin:** location data is personal data; tell the people whose devices you track. Device tokens are random, shown once, stored only as hashes and throttled per address, but anyone holding a token can report a location for that device. Locations come only from what a device reports or a technician enters. "Mark stolen" is **best effort**: it tells the device to lock when it next reports and tries a lock command on reachable devices. It cannot stop someone who powers the device off, wipes it or reinstalls it, and it is not a substitute for your MDM's lost mode or remote wipe. Tracking pages need HTTPS (browsers refuse location on plain HTTP except localhost). Fixes are capped at 500 per device. The map loads tiles from `tile.openstreetmap.org` in the viewer's browser (the Content-Security-Policy allows that host only while the plugin is enabled), so OpenStreetMap sees the viewer's IP address and the tile areas viewed, never device names or coordinates of other users. Follow the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/) and keep the small © OpenStreetMap credit (required by the ODbL licence).
+- **Content-Security-Policy:** scripts, connections and frames stay restricted to the application itself. The only external host ever added is `tile.openstreetmap.org` for images, and only while the GPS plugin is enabled. Turn the plugin off, or block that host, if viewers must not contact OpenStreetMap.
 - **Vault key:** secrets are sealed with `vault.key` in the data folder. If the key is lost or replaced, stored credentials cannot be read and must be entered again; ITCenteral reports this as a clear error rather than a crash. Back up `vault.key` with the database.
 - **Diagrams:** Mermaid runs in `loose` mode so its full syntax works. The rendered SVG is sanitised before display, and the CSP blocks inline scripts, but treat diagrams in documents from untrusted authors as you would any rich content.
 - **Certificates:** the built-in generator creates a self-signed ECDSA P-256 certificate (up to 825 days) with the key stored mode 0600 in the data folder. Browsers will warn about it; use a certificate from your own CA for production.

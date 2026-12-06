@@ -3,11 +3,27 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.10] - 2026-12-06
+
+### Changed
+
+- **GPS map uses OpenStreetMap.** The GPS & anti-theft page now shows a real street map (pan, zoom, fit) with the device bubbles, accuracy circles and trail drawn on top, instead of a blank grid. The map footer is replaced by a small "© OpenStreetMap" credit, which the OSM licence requires. The offline outline file is no longer shipped.
+
+### Fixed
+
+- **Active Directory page showed only an error** when a saved secret could not be read (`vault.key` mismatch). The tabs now stay visible with the message inside the page and an **Open Connection** button, so the bind password can be re-entered.
+- CodeQL findings: a no-op `replace` in the SQL highlighter (`hl.js`) and substring checks on URLs in the GPS test (the test now compares exact host names parsed from the `img-src` directive).
+
+### Security
+
+- The Content-Security-Policy allows images from `https://tile.openstreetmap.org` **only while the GPS plugin is enabled**; with the plugin off the policy is unchanged (`img-src 'self' data:`). Tiles are fetched by the viewer's browser, so OpenStreetMap sees that viewer's IP address and the map area viewed, but never device names or coordinates.
+- Documented in `SECURITY.md`, with the OSM tile usage policy and attribution requirement.
+
 ## [0.0.9] - 2026-12-06
 
 ### Added
 
-- **GPS & anti-theft plugin** (built in, off until an administrator enables it under Settings → Plugins). An OpenStreetMap map (pan, zoom, fit) shows each device as a bubble with its accuracy circle, a dashed location trail and live/idle/stolen state, and it refreshes as new fixes arrive. Phones and laptops share their location by opening a tracking page (`/plugin-assets/gps/track.html#<token>`), or an MDM/script can post to `/api/pub/gps/report`. Technicians can also set a location by hand. **Mark stolen** makes the device lock itself every time it reports (every 15 seconds while stolen), shows an optional message, and tries to lock reachable Windows, Linux and macOS devices immediately. Events `gps.location`, `gps.stolen` and `gps.recovered` are available to webhooks and plugins.
+- **GPS & anti-theft plugin** (built in, off until an administrator enables it under Settings → Plugins). A map (pan, zoom, fit) shows each device as a bubble with its accuracy circle, a dashed location trail and live/idle/stolen state, and it refreshes as new fixes arrive. Phones and laptops share their location by opening a tracking page (`/plugin-assets/gps/track.html#<token>`), or an MDM/script can post to `/api/pub/gps/report`. Technicians can also set a location by hand. **Mark stolen** makes the device lock itself every time it reports (every 15 seconds while stolen), shows an optional message, and tries to lock reachable Windows, Linux and macOS devices immediately. Events `gps.location`, `gps.stolen` and `gps.recovered` are available to webhooks and plugins.
 - **Plugin routes:** server-side plugins can expose endpoints with `api.route()` at `/api/x/<id>/...` (role checked by the server) or `/api/pub/<id>/...` (the plugin authenticates the caller, for example with a device token). First-party plugins can declare `trusted_builtin` so they do not need the global Python-plugins switch.
 - **Publish a documentation space** at `{url}/docs/<space-name>`: a read-only public site with search and navigation, `noindex` by default, with per-page "hide from the published site". Protected spaces cannot be published.
 - **Syntax highlighting** for code blocks in the Markdown, block and published views, offline and with escaped output only.
@@ -192,6 +208,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.10]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.10
 [0.0.9]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.9
 [0.0.8]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.8
 [0.0.7]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.7

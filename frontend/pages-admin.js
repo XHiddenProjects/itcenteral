@@ -222,11 +222,15 @@ const adConfigCard = () => card('Directory connection', `<div class="banner">${i
 async function paintAD(el = $('#view')) {
   el.innerHTML = tabs([['users', 'Users'], ['groups', 'Groups'], ['computers', 'Computers'], ['audit', 'Security audit'], ...(OD.can('admin') ? [['config', 'Connection']] : [])], AT, 'ad-tab') + '<div id="ad-pane"></div>';
   const p = $('#ad-pane');
-  if (AT === 'users') { p.innerHTML = `<div class="toolbar"><input id="adq" placeholder="Search name, logon, email…" aria-label="Search users" style="min-width:260px">${btn('Search', 'ad-search', { icon: 'refresh' })}</div><div class="card" id="adr"></div>`; await adUsers(''); }
-  else if (AT === 'groups') { p.innerHTML = `<div class="toolbar"><input id="adq" placeholder="Search groups…" aria-label="Search groups">${btn('Search', 'ad-gsearch', { icon: 'refresh' })}</div><div class="card" id="adr"></div>`; await adGroups(''); }
-  else if (AT === 'computers') { p.innerHTML = `<div class="toolbar"><input id="adq" placeholder="Search computers…" aria-label="Search computers">${btn('Search', 'ad-csearch', { icon: 'refresh' })}</div><div class="card" id="adr"></div>`; await adComps(''); }
-  else if (AT === 'audit') await adAudit(p);
-  else p.innerHTML = adConfigCard();
+  try {
+    if (AT === 'users') { p.innerHTML = `<div class="toolbar"><input id="adq" placeholder="Search name, logon, email…" aria-label="Search users" style="min-width:260px">${btn('Search', 'ad-search', { icon: 'refresh' })}</div><div class="card" id="adr"></div>`; await adUsers(''); }
+    else if (AT === 'groups') { p.innerHTML = `<div class="toolbar"><input id="adq" placeholder="Search groups…" aria-label="Search groups">${btn('Search', 'ad-gsearch', { icon: 'refresh' })}</div><div class="card" id="adr"></div>`; await adGroups(''); }
+    else if (AT === 'computers') { p.innerHTML = `<div class="toolbar"><input id="adq" placeholder="Search computers…" aria-label="Search computers">${btn('Search', 'ad-csearch', { icon: 'refresh' })}</div><div class="card" id="adr"></div>`; await adComps(''); }
+    else if (AT === 'audit') await adAudit(p);
+    else p.innerHTML = adConfigCard();
+  } catch (e) { // keep the tabs so the connection (and its saved password) can still be fixed
+    p.innerHTML = `<div class="banner err">${icon('alert')}<div>${esc(e.message)}${OD.can('admin') && AT !== 'config' ? ' <button class="btn sm" data-act="ad-tab" data-id="config" style="margin-left:8px">Open Connection</button>' : ''}</div></div>`;
+  }
 }
 const stale = t => t && (Date.now() / 1000 - t) > 90 * 86400;
 async function adUsers(q) {
