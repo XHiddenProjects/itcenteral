@@ -123,7 +123,21 @@ MD.mermaid = async (root, theme) => {
     catch (e) { document.getElementById('dmmd' + mmCount)?.remove(); b.innerHTML = `<div class="mermaid-err">Diagram error: ${esc(String(e.message || e).split('\n').slice(0, 3).join('\n'))}</div>`; }
   }
 };
-MD.show = (el, src, theme) => { el.innerHTML = MD.render(src); return MD.mermaid(el, theme); };
+const sanitizeRenderedHtml = html => {
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  const blockedTags = new Set(['script', 'style', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'form']);
+  doc.querySelectorAll('*').forEach(node => {
+    const tag = node.tagName.toLowerCase();
+    if (blockedTags.has(tag)) { node.remove(); return; }
+    [...node.attributes].forEach(attr => {
+      const n = attr.name.toLowerCase(), v = attr.value || '';
+      if (n.startsWith('on')) node.removeAttribute(attr.name);
+      else if ((n === 'href' || n === 'src' || n === 'xlink:href') && /^\s*javascript:/i.test(v)) node.removeAttribute(attr.name);
+    });
+  });
+  return doc.body.innerHTML;
+};
+MD.show = (el, src, theme) => { el.innerHTML = sanitizeRenderedHtml(MD.render(src)); return MD.mermaid(el, theme); };
 
 const DIAGRAMS = {
   Flowchart: 'flowchart TD\n  A[Start] --> B{Decision}\n  B -- Yes --> C[Do it]\n  B -- No --> D[Skip]\n  C --> E[End]\n  D --> E',
