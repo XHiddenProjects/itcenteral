@@ -36,6 +36,18 @@ def _san(name: str):
         return x509.DNSName(name)
 
 
+def _write_atomic(path, data: bytes, mode: int) -> None:
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    try:
+        tmp.unlink()
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)  # atomic, overwrites an existing file (also on Windows)
+
+
 def generate(names: list[str], days: int = 825) -> dict:
     names = [n.strip() for n in names if n and n.strip()]
     if not names:
@@ -57,13 +69,18 @@ def generate(names: list[str], days: int = 825) -> dict:
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
             .sign(key, hashes.SHA256()))
     TLS_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = now.strftime("%Y%m%d-%H%M%S")
-    crt_path, key_path = TLS_DIR / f"itcenteral-{stamp}.crt", TLS_DIR / f"itcenteral-{stamp}.key"
+    crt_path, key_path = TLS_DIR / "itcenteral.crt", TLS_DIR / "itcenteral.key"
     pem = cert.public_bytes(serialization.Encoding.PEM)
-    crt_path.write_bytes(pem)
-    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # private key is never readable by other users
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    # Replace any earlier certificate: write new files beside the old ones and swap them in (works whether or not the old files exist,
+    # and a half-written file is never left behind). Older timestamped copies from previous versions are removed.
+    _write_atomic(key_path, key_pem, 0o600)  # private key is never readable by other users
+    _write_atomic(crt_path, pem, 0o644)
+    for old in list(TLS_DIR.glob("itcenteral-*.crt")) + list(TLS_DIR.glob("itcenteral-*.key")):
+        try:
+            old.unlink()
+        except OSError:
+            pass
     fp = cert.fingerprint(hashes.SHA256()).hex().upper()
     return {"tls_cert": str(crt_path), "tls_key": str(key_path), "names": list(dict.fromkeys(names)), "not_after": cert.not_valid_after_utc.isoformat(),
             "sha256": ":".join(fp[i:i + 2] for i in range(0, len(fp), 2)), "cert_pem": pem.decode()}

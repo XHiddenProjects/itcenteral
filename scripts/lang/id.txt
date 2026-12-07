@@ -1,0 +1,126 @@
+Dasbor
+Perangkat
+Kerentanan
+Kepatuhan & MDM
+Helpdesk
+Penerapan
+Dokumentasi
+Jaringan
+Active Directory
+Tugas & pekerjaan
+Alur kerja
+Pengaturan
+Akun saya
+Keluar
+Operasi
+Layanan
+Infrastruktur
+Admin
+Cari…
+Langsung
+Lewati ke konten
+Simpan
+Batal
+Tutup
+Hapus
+Ubah
+Tambah perangkat
+Impor CSV
+Ekspor
+Hubungkan ponsel
+Pindai sekarang
+Pindai yang dipilih
+Uji koneksi
+Ikhtisar
+Perangkat lunak
+Perbarui
+Copot pemasangan
+Kelola
+Aktivitas
+Nama
+Status
+Tag
+Pindaian terakhir
+Terakhir terlihat
+Sistem operasi
+Perangkat
+Peran
+Pengguna
+Peran
+Kata sandi saat ini
+Kata sandi baru
+Ubah kata sandi
+Tampilan
+Tema
+Terang
+Gelap
+Ikuti sistem
+Bahasa
+Deteksi otomatis
+Kritis
+Tinggi
+Sedang
+Rendah
+Terbuka
+Selesai
+Sedang dikerjakan
+Menunggu
+Ditutup
+Aktif
+Semua
+Tingkat keparahan
+Temuan
+Ekspor CSV
+Tiket baru
+Tiket
+Basis pengetahuan
+Prioritas
+Penerima tugas
+Diperbarui
+Paket
+Penerapan
+Paket baru
+Kredensial
+Server
+Plugin
+Pembaruan
+Log
+Log audit
+Webhook
+Diaktifkan
+nyala
+mati
+online
+offline
+Jalankan
+Setujui
+Tolak
+Jeda
+Lanjutkan
+Eksekusi terbaru
+Aktivitas terbaru
+Armada per platform
+Perangkat online
+Temuan terbuka
+Perangkat berisiko tertinggi
+Skor kepatuhan
+Keamanan
+Inventaris
+Perangkat keras
+Penyimpanan
+Memori
+Nama host
+Deskripsi
+Cari
+Tambah pengguna
+Peran baru
+Alur kerja baru
+Tidak ada tiket
+Belum ada apa pun
+Masuk
+Nama pengguna
+Kata sandi
+Verifikasi
+Kembali ke perangkat
+Hak akses
+Tampilan & bahasa

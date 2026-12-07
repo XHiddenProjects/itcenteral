@@ -3,6 +3,39 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.12] - 2026-12-07
+
+### Added
+
+- **Custom roles and privileges.** Settings, *Roles*: build roles from individual privileges (view, devices, deploy, Active Directory, workflows, docs and more) on top of the read-only baseline and assign them to users. Built-in roles are unchanged.
+- **Workflows** (automated and manual): step-based flows with notify, run action, approval, wait and condition steps; start them by hand, on a schedule or from an event (device offline, ticket created, GPS stolen...). Runs, approvals and history are stored and audited.
+- **Interface languages with auto-detect.** 23 bundled language packs (including Arabic and Hebrew, right-to-left), picked from the browser language or in *My account, Appearance* and on the sign-in page. Anyone can add a language as a JSON file in `<data folder>/lang/`; see `docs/LANGUAGES.md`. Not every language ships, and untranslated text stays English.
+- **Prism.js syntax highlighting** for all bundled languages with its Copy, language label and line-number buttons, plus Wrap and Download.
+- **Documentation editors** are now Markdown, HTML and BBCode, with line numbers and Tab / Shift+Tab indentation. Existing block and diagram pages are converted automatically.
+- **Active Directory: create, edit and delete users and groups.** New privilege `ad.directory`. Built-in, privileged (`adminCount=1`) and the connection's own account are refused; new accounts are created disabled, get their password over LDAPS and are enabled afterwards (a failed step removes the half-made account).
+- **GPS plugin:** device click shows its details with city, state and country (offline, bundled GeoNames data, CC BY 4.0); silent background reporting (hidden task); short install commands; "last check" uses the server clock.
+- **Public address setting.** Links, QR codes and install commands always use your configured domain or the server's IP address.
+- **Firewall on install:** the Windows installer and the Linux `.deb` open TCP 8787 (`scripts/open-firewall.sh` for manual installs). Existing rules are removed first, so updates and re-installs never fail or duplicate.
+
+### Changed
+
+- **Self-signed certificate generation replaces the previous certificate** (`itcenteral.crt` / `.key`, written atomically) instead of failing when one already exists; older timestamped copies are removed.
+- Reporter installers stop and remove any earlier reporter, so only one task ever runs; the reporter keeps a single-instance lock.
+- Windows installer is now per-machine (it asks for administrator rights) so it can add the firewall rule.
+- The *Ocean* theme-swapper alias is removed; the themes remain under *Theme swapper*.
+
+### Fixed
+
+- **Copy buttons no longer return an error** on plain-http (LAN) installs: one shared helper uses the clipboard API where available and a safe fallback otherwise.
+- Nothing is cut off at the screen edge: button rows wrap, wide modals fit narrow screens, enrolment buttons and tabs stay on screen.
+- **GPS reporters stop when the plugin is turned off:** the server answers `410 Gone` and each reporter removes its own scheduled task, timer or launch daemon.
+
+### Security
+
+- CodeQL "DOM text reinterpreted as HTML" (`md.js`) fixed: author content is parsed with `DOMParser` and rebuilt from allow-lists; no `innerHTML` from document text.
+- Custom roles cannot grant privileges the acting administrator lacks, and unmapped admin routes are denied by default.
+- Plugin routes of a disabled plugin return 410 to device agents rather than leaking whether a route exists; AD write operations are admin-only, audited (passwords never logged) and restricted to the configured base DN.
+
 ## [0.0.11] - 2026-12-06
 
 ### Added
@@ -234,6 +267,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.12]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.12
 [0.0.11]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.11
 [0.0.10]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.10
 [0.0.9]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.9

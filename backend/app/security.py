@@ -118,7 +118,8 @@ def read_mfa_challenge(token: str) -> str:
 
 def mfa_required_for(user: dict) -> bool:
     mode = db.get_setting("require_mfa", "off")
-    return (mode == "all") or (mode == "admins" and user["role"] == "admin")
+    from . import roles
+    return (mode == "all") or (mode == "admins" and roles.effective_level(user["role"]) >= 3)
 
 
 def current_user(request: Request) -> dict:
@@ -152,13 +153,20 @@ def current_user(request: Request) -> dict:
 
 
 def require(role: str) -> Callable:
-    need = ROLES[role]
+    ROLES[role]  # fail at import time on a typo
 
-    def dep(user: dict = Depends(current_user)) -> dict:
-        if ROLES.get(user["role"], 0) < need:
-            raise HTTPException(403, f"Requires {role} role")
+    def dep(request: Request, user: dict = Depends(current_user)) -> dict:
+        from . import roles
+        if not roles.allows(user, role, request.method, request.url.path):
+            raise HTTPException(403, f"Requires {role} role" if user["role"] in ROLES else "Your role does not include this privilege")
         return user
     return dep
+
+
+def rank_ok(user: dict, role: str, request: Request) -> bool:
+    """For the few places that check a role inside a handler (built-in roles by rank, custom roles by privilege)."""
+    from . import roles
+    return roles.allows(user, role, request.method, request.url.path)
 
 
 # ---------- login throttling ----------

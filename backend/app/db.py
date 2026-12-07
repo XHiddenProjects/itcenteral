@@ -53,6 +53,16 @@ CREATE TABLE IF NOT EXISTS packages(
   defs TEXT NOT NULL, created REAL);
 CREATE TABLE IF NOT EXISTS package_files(
   sha256 TEXT PRIMARY KEY, name TEXT, size INTEGER, created REAL, created_by TEXT);
+CREATE TABLE IF NOT EXISTS roles(
+  id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, description TEXT DEFAULT '', privs TEXT DEFAULT '[]', created REAL, created_by TEXT);
+CREATE TABLE IF NOT EXISTS workflows(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '', trigger TEXT DEFAULT 'manual', schedule_minutes INTEGER DEFAULT 0,
+  event TEXT DEFAULT '', enabled INTEGER DEFAULT 1, steps TEXT DEFAULT '[]', created REAL, created_by TEXT, updated REAL, last_run REAL);
+CREATE TABLE IF NOT EXISTS workflow_runs(
+  id INTEGER PRIMARY KEY, workflow_id INTEGER, workflow_name TEXT, status TEXT DEFAULT 'running', trigger TEXT, started REAL, finished REAL,
+  started_by TEXT, context TEXT DEFAULT '{}', step_index INTEGER DEFAULT 0, log TEXT DEFAULT '', waiting_for TEXT DEFAULT '',
+  resume_at REAL, resume_kind TEXT, busy INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_wfruns ON workflow_runs(workflow_id, status);
 CREATE TABLE IF NOT EXISTS mobile_apps(
   id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL, package_id INTEGER NOT NULL, run_id INTEGER, created REAL,
   UNIQUE(device_id, package_id), FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE);

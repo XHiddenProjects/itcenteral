@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import config, db, deploy, hooks, live, logsetup, mobile, names, plugins, security, tlsgen, updater
+from . import actions, workflows, roles, config, db, deploy, hooks, live, logsetup, mobile, names, plugins, security, tlsgen, updater
 from .config import FROZEN
 from .deps import dev_or_404, log, now
 from .security import current_user, require
@@ -25,7 +25,8 @@ HOST_OK = re.compile(r"^(\*|[A-Za-z0-9]([A-Za-z0-9.\-:]{0,253}[A-Za-z0-9])?|::)$
 # --------------------------------------------------------------------------- server configuration
 def _running() -> dict:
     return {"host": config.HOST, "port": config.PORT, "session_hours": config.SESSION_HOURS, "workers": config.MAX_WORKERS,
-            "allow_public_scan": config.ALLOW_PUBLIC_SCAN, "log_level": config.LOG_LEVEL, "tls_cert": config.TLS_CERT, "tls_key": config.TLS_KEY}
+            "allow_public_scan": config.ALLOW_PUBLIC_SCAN, "log_level": config.LOG_LEVEL, "tls_cert": config.TLS_CERT, "tls_key": config.TLS_KEY,
+            "public_url": config.effective()["public_url"]["value"]}  # applied immediately, no restart
 
 
 @router.get("/settings/server")
@@ -48,6 +49,7 @@ class ServerIn(BaseModel):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     tls_cert: str = Field("", max_length=500)
     tls_key: str = Field("", max_length=500)
+    public_url: str = Field("", max_length=200)
 
 
 @router.put("/settings/server")
@@ -56,6 +58,12 @@ def save_server_settings(body: ServerIn, user: dict = Depends(require("admin")))
         raise HTTPException(400, "Host must be an IP address (e.g. 127.0.0.1, 0.0.0.0) or a host name")
     if bool(body.tls_cert) != bool(body.tls_key):
         raise HTTPException(400, "Provide both the TLS certificate and the private key, or neither")
+    if body.public_url.strip():
+        from .validate import server_url
+        try:
+            body.public_url = server_url(body.public_url)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
     if body.tls_cert:
         try:
             ssl.create_default_context(ssl.Purpose.CLIENT_AUTH).load_cert_chain(body.tls_cert, body.tls_key)
@@ -259,13 +267,16 @@ async def _plugin_call(pid: str, rest: str, request: Request, public: bool):
     """Dispatch to a route a plugin registered with api.route(). Role checks happen here, not in the plugin."""
     hit = plugins.find_route(pid, request.method, rest, public)
     if not hit:
+        if public and pid in plugins.discover() and pid not in plugins.enabled_ids():
+            # a device-side agent (e.g. the GPS reporter) calling a plugin that is switched off: 410 tells it to remove itself
+            raise HTTPException(410, "This plugin is turned off")
         raise HTTPException(404, "Not found")
     handler, auth, params = hit
     user = None
     if auth != "public":
         user = current_user(request)
-        if security.ROLES.get(user["role"], 0) < security.ROLES[auth]:
-            raise HTTPException(403, f"Requires {auth} role")
+        if not security.rank_ok(user, auth, request):
+            raise HTTPException(403, f"Requires {auth} role" if user["role"] in security.ROLES else "Your role does not include this privilege")
     body = None
     if request.method in ("POST", "PUT"):
         raw = await request.body()
@@ -370,21 +381,42 @@ def _lan_ips() -> list[str]:
     return out
 
 
+def public_base() -> str:
+    """The one address every link and command uses: the configured public address (a domain or IP), otherwise this
+    server's own IP address and port. It never comes from the browser's Host header, so links are the same for everyone."""
+    cfg = str(config.effective()["public_url"]["value"] or "").strip().rstrip("/")
+    if cfg:
+        return cfg
+    scheme = "https" if (config.TLS_CERT and config.TLS_KEY) else "http"
+    if config.HOST not in ("0.0.0.0", "::", "*", "") and config.HOST not in ("localhost",):
+        host = config.HOST
+    elif config.HOST in ("localhost",):
+        host = "127.0.0.1"
+    else:
+        ips = _lan_ips()
+        host = ips[0] if ips else "127.0.0.1"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{scheme}://{host}:{config.PORT}"
+
+
+@router.get("/server/base")
+def server_base(user: dict = Depends(current_user)):
+    """The address links should use (see public_base)."""
+    return {"base": public_base(), "configured": bool(config.effective()["public_url"]["value"])}
+
+
 @router.get("/enroll/urls")
 def enroll_urls(request: Request, user: dict = Depends(require("admin"))):
-    """Addresses a device can use to reach this server, so enrolment commands come pre-filled with a working URL."""
+    """The address devices should use to reach this server. The first entry is the one to use; the rest are other addresses of this computer."""
     scheme = "https" if (config.TLS_CERT and config.TLS_KEY) else "http"
-    urls: list[str] = []
-    host = (request.headers.get("host") or "").strip()
-    if host and not re.match(r"^(localhost|127\.|\[::1\]|0\.0\.0\.0)", host):  # the address the admin is using right now (also right behind a proxy)
-        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-        urls.append(f"{proto}://{host}")
+    urls: list[str] = [public_base()]
     for ip in _lan_ips():
         u = f"{scheme}://{ip}:{config.PORT}"
         if u not in urls:
             urls.append(u)
     loop = config.HOST in ("127.0.0.1", "localhost", "::1")
-    return {"urls": urls, "listens_on_loopback": loop, "tls": scheme == "https", "port": config.PORT}
+    return {"urls": urls, "base": urls[0], "listens_on_loopback": loop, "tls": scheme == "https", "port": config.PORT}
 
 
 @router.delete("/enroll/token")
@@ -598,3 +630,189 @@ def mobile_checkin(body: mobile.Posture, request: Request):
     mobile.apply_posture(d, body)
     _evaluate_mobile(d)
     return {"ok": True, "checked": time.time()}
+
+
+# =========================================================================== roles
+class RoleIn(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,31}$")
+    description: str = Field("", max_length=200)
+    privs: list[str] = Field(default_factory=list, max_length=100)
+
+
+def _role_row(r: dict) -> dict:
+    r = dict(r)
+    r["privs"] = [p for p in json.loads(r.get("privs") or "[]") if p in roles.PRIV_IDS]
+    r["users"] = db.one("SELECT COUNT(*) n FROM users WHERE role=?", (r["name"],))["n"]
+    return r
+
+
+@router.get("/roles")
+def list_roles(user: dict = Depends(require("admin"))):
+    built = [{"name": n, "description": roles.RANK_DESC[lvl], "privs": sorted(roles.builtin_privs(n)), "builtin": True,
+              "users": db.one("SELECT COUNT(*) n FROM users WHERE role=?", (n,))["n"]} for n, lvl in roles.BUILTIN.items()]
+    return {"roles": built + [_role_row(r) for r in db.q("SELECT * FROM roles ORDER BY name")],
+            "privileges": [{"id": i, "label": l, "group": g} for i, l, g, _ in roles.PRIVS]}
+
+
+def _clean_privs(actor: dict, privs: list[str]) -> list[str]:
+    bad = [p for p in privs if p not in roles.PRIV_IDS]
+    if bad:
+        raise HTTPException(400, "Unknown privilege: " + bad[0])
+    if not set(privs) <= roles.privs_of(actor["role"]):
+        raise HTTPException(403, "You cannot give a role privileges that you do not have yourself")
+    return sorted(set(privs))
+
+
+@router.post("/roles")
+def create_role(body: RoleIn, user: dict = Depends(require("admin"))):
+    if body.name in roles.BUILTIN or db.one("SELECT 1 FROM roles WHERE name=?", (body.name,)):
+        raise HTTPException(409, "A role with that name exists")
+    rid = db.insert("roles", name=body.name, description=body.description, privs=json.dumps(_clean_privs(user, body.privs)),
+                    created=time.time(), created_by=user["username"])
+    db.audit(user["username"], "role_create", body.name, ",".join(body.privs)[:500], user.get("ip", ""))
+    return {"id": rid}
+
+
+@router.put("/roles/{rid}")
+def edit_role(rid: int, body: RoleIn, user: dict = Depends(require("admin"))):
+    r = db.one("SELECT * FROM roles WHERE id=?", (rid,))
+    if not r:
+        raise HTTPException(404, "Not found")
+    if body.name != r["name"]:
+        raise HTTPException(400, "A role cannot be renamed; create a new one and move the users")
+    if user["role"] == r["name"]:
+        raise HTTPException(400, "You cannot change the role you are signed in with")
+    db.update("roles", rid, description=body.description, privs=json.dumps(_clean_privs(user, body.privs)))
+    db.audit(user["username"], "role_edit", r["name"], ",".join(body.privs)[:500], user.get("ip", ""))
+    return {"ok": True}
+
+
+@router.delete("/roles/{rid}")
+def delete_role(rid: int, user: dict = Depends(require("admin"))):
+    r = db.one("SELECT * FROM roles WHERE id=?", (rid,))
+    if not r:
+        raise HTTPException(404, "Not found")
+    if db.one("SELECT 1 FROM users WHERE role=?", (r["name"],)):
+        raise HTTPException(409, "Move the users with this role to another role first")
+    db.run("DELETE FROM roles WHERE id=?", (rid,))
+    db.audit(user["username"], "role_delete", r["name"], "", user.get("ip", ""))
+    return {"ok": True}
+
+
+# =========================================================================== workflows
+class WorkflowIn(BaseModel):
+    name: str = Field(max_length=80)
+    description: str = Field("", max_length=300)
+    trigger: Literal["manual", "schedule", "event"] = "manual"
+    schedule_minutes: int = Field(0, ge=0, le=525600)
+    event: str = Field("", max_length=60)
+    enabled: bool = True
+    steps: list[dict] = Field(default_factory=list, max_length=workflows.MAX_STEPS)
+
+
+class AnswerIn(BaseModel):
+    note: str = Field("", max_length=200)
+
+
+def _wf(r: dict) -> dict:
+    r = dict(r)
+    r["steps"] = json.loads(r.get("steps") or "[]")
+    last = db.one("SELECT id, status, started, finished FROM workflow_runs WHERE workflow_id=? ORDER BY id DESC LIMIT 1", (r["id"],))
+    r["last"] = last
+    return r
+
+
+@router.get("/workflows/meta")
+def workflow_meta(user: dict = Depends(require("technician"))):
+    return {"steps": workflows.STEP_TYPES, "triggers": workflows.TRIGGERS,
+            "events": {k: v for k, v in hooks.EVENTS.items() if not k.startswith(workflows.NO_TRIGGER)},
+            "actions": [{"id": a["id"], "title": a["title"], "params": a["params"], "role": a["role"]} for a in
+                        ({"id": k, "title": v["title"], "role": v["role"], "params": v["params"]} for k, v in actions.ACTIONS.items())]}
+
+
+@router.get("/workflows")
+def list_workflows(user: dict = Depends(require("technician"))):
+    return [_wf(r) for r in db.q("SELECT * FROM workflows ORDER BY name")]
+
+
+@router.get("/workflows/runs")
+def list_runs(workflow_id: int = 0, user: dict = Depends(require("technician"))):
+    sql, args = "SELECT id,workflow_id,workflow_name,status,trigger,started,finished,started_by,waiting_for,step_index FROM workflow_runs", []
+    if workflow_id:
+        sql += " WHERE workflow_id=?"; args.append(workflow_id)
+    return db.q(sql + " ORDER BY id DESC LIMIT 100", args)
+
+
+@router.get("/workflows/runs/{rid}")
+def get_run(rid: int, user: dict = Depends(require("technician"))):
+    r = db.one("SELECT * FROM workflow_runs WHERE id=?", (rid,))
+    if not r:
+        raise HTTPException(404, "Not found")
+    return r
+
+
+@router.post("/workflows/runs/{rid}/approve")
+def approve_run(rid: int, body: AnswerIn, user: dict = Depends(require("technician"))):
+    workflows.answer(rid, True, user["username"], body.note)
+    db.audit(user["username"], "workflow_approve", str(rid), body.note[:200], user.get("ip", ""))
+    return {"ok": True}
+
+
+@router.post("/workflows/runs/{rid}/reject")
+def reject_run(rid: int, body: AnswerIn, user: dict = Depends(require("technician"))):
+    workflows.answer(rid, False, user["username"], body.note)
+    db.audit(user["username"], "workflow_reject", str(rid), body.note[:200], user.get("ip", ""))
+    return {"ok": True}
+
+
+@router.post("/workflows/runs/{rid}/cancel")
+def cancel_run(rid: int, user: dict = Depends(require("technician"))):
+    workflows.cancel(rid, user["username"])
+    db.audit(user["username"], "workflow_cancel", str(rid), "", user.get("ip", ""))
+    return {"ok": True}
+
+
+@router.post("/workflows")
+def create_workflow(body: WorkflowIn, user: dict = Depends(require("admin"))):
+    vals = workflows.clean(body.model_dump(), user)
+    wid = db.insert("workflows", created=time.time(), updated=time.time(), created_by=user["username"], **vals)
+    db.audit(user["username"], "workflow_create", vals["name"], vals["trigger"], user.get("ip", ""))
+    return {"id": wid}
+
+
+@router.put("/workflows/{wid}")
+def edit_workflow(wid: int, body: WorkflowIn, user: dict = Depends(require("admin"))):
+    if not db.one("SELECT 1 FROM workflows WHERE id=?", (wid,)):
+        raise HTTPException(404, "Not found")
+    vals = workflows.clean(body.model_dump(), user)
+    db.update("workflows", wid, updated=time.time(), **vals)
+    db.audit(user["username"], "workflow_edit", vals["name"], vals["trigger"], user.get("ip", ""))
+    return {"ok": True}
+
+
+@router.delete("/workflows/{wid}")
+def delete_workflow(wid: int, user: dict = Depends(require("admin"))):
+    w = db.one("SELECT name FROM workflows WHERE id=?", (wid,))
+    if not w:
+        raise HTTPException(404, "Not found")
+    for r in db.q("SELECT id FROM workflow_runs WHERE workflow_id=? AND status IN ('running','waiting')", (wid,)):
+        workflows.cancel(r["id"], user["username"])
+    db.run("DELETE FROM workflows WHERE id=?", (wid,))
+    db.audit(user["username"], "workflow_delete", w["name"], "", user.get("ip", ""))
+    return {"ok": True}
+
+
+@router.post("/workflows/{wid}/run")
+def run_workflow(wid: int, user: dict = Depends(require("technician"))):
+    rid = workflows.start(wid, "manual", user["username"], {})
+    db.audit(user["username"], "workflow_run", str(wid), "", user.get("ip", ""))
+    return {"run_id": rid}
+
+
+@router.put("/workflows/{wid}/toggle")
+def toggle_workflow(wid: int, user: dict = Depends(require("admin"))):
+    w = db.one("SELECT * FROM workflows WHERE id=?", (wid,))
+    if not w:
+        raise HTTPException(404, "Not found")
+    db.update("workflows", wid, enabled=0 if w["enabled"] else 1)
+    return {"enabled": not w["enabled"]}

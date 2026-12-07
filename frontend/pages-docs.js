@@ -1,9 +1,9 @@
-/* Documentation builder: spaces, nested pages, Markdown / block / diagram editors, password protection, history, export. */
+/* Documentation builder: spaces, nested pages, Markdown / HTML / BBCode editors, password protection, history, export. */
 (() => {
 'use strict';
 const { esc, api, icon, badge, fmt, btn, field, $, $$ } = OD;
 const MD = OD.md;
-const EDITORS = { markdown: 'Markdown', blocks: 'Blocks', diagram: 'Diagram' };
+const EDITORS = { markdown: 'Markdown', html: 'HTML', bbcode: 'BBCode' };
 let DS = null, SPACES = [], SPACE = null, PAGES = [], PAGE = null, ED = null, SAVE = null, saveT = null, DIRTY = false;
 
 const lockNote = 'A password controls who can open this in ITCenteral. The content itself is not encrypted at rest — keep secrets in Credentials, not in documents.';
@@ -44,8 +44,8 @@ function spaceModal(s) {
     if (s) { await api('/docs/spaces/' + s.id, { method: 'PUT', body }); OD.toast('Saved', 'ok'); OD.render(); } else { const r = await api('/docs/spaces', { method: 'POST', body }); OD.go('/docs/' + r.id); } } });
 }
 const slugify = n => n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
-function publishModal() {
-  const s = SPACE, base = location.origin, url = slug => `${base}/docs/${slug}`;
+async function publishModal() {
+  const s = SPACE, base = await OD.base(), url = slug => `${base}/docs/${slug}`;
   const published = s.published, hidden = PAGES.filter(p => p.hide_public).length, locked = PAGES.filter(p => p.protected).length;
   if (s.protected) return OD.modal({ title: 'Publish space', footer: false, body: `<div class="banner warn">${icon('lock')}<div>This space has a password, so it cannot be published: a published space is readable by everyone. Remove the password in <b>Space settings</b> first, or publish a different space.</div></div><div class="mt gap"><button class="btn" data-close>OK</button></div>` });
   OD.modal({ title: published ? 'Published documentation' : 'Publish this space', ok: published ? 'Update address' : 'Publish', body: `
@@ -99,7 +99,7 @@ function pageModal(parent) {
   const eds = DS.editors.map(k => [k, EDITORS[k]]);
   OD.modal({ title: parent ? 'New sub-page' : 'New page', ok: 'Create page', body: `${field('Title', 'title', { req: true, v: 'max:200' })}<div class="row2">${field('Editor', 'editor', { value: SPACE.editor && DS.editors.includes(SPACE.editor) ? SPACE.editor : DS.default_editor, opts: eds })}${field('Parent page', 'parent_id', { value: parent || '', opts: [['', '— top level —'], ...PAGES.map(p => [p.id, p.title])] })}</div>${field('Tags', 'tags', { hint: 'comma separated' })}
     ${DS.allow_protection ? field('Page password (optional)', 'password', { type: 'password', v: 'min:' + DS.min_password_length, hint: lockNote }) : ''}`,
-  onOk: async m => { const f = OD.formData(m); const r = await api('/docs/pages', { method: 'POST', body: { space_id: SPACE.id, parent_id: f.parent_id ? +f.parent_id : null, title: f.title, editor: f.editor, tags: f.tags || '', body: f.editor === 'diagram' ? MD.DIAGRAMS.Flowchart : '', password: f.password || null } }); OD.go(`/docs/${SPACE.id}/${r.id}`); } });
+  onOk: async m => { const f = OD.formData(m); const r = await api('/docs/pages', { method: 'POST', body: { space_id: SPACE.id, parent_id: f.parent_id ? +f.parent_id : null, title: f.title, editor: f.editor, tags: f.tags || '', body: '', password: f.password || null } }); OD.go(`/docs/${SPACE.id}/${r.id}`); } });
 }
 
 async function openPage(pid) {
@@ -112,13 +112,11 @@ async function openPage(pid) {
     <div class="toolbar"><input id="dtags" value="${esc(PAGE.tags)}" placeholder="tags, comma separated" aria-label="Tags" style="min-width:200px" ${can ? '' : 'readonly'}><span class="savestate" id="savestate" role="status">v${PAGE.version} · ${esc(PAGE.author)} · ${fmt.ago(PAGE.updated)}</span><span class="grow"></span>
       ${can ? btn('Save', 'doc-save', { icon: 'save', cls: 'primary' }) + btn('Sub-page', 'doc-newsub', { icon: 'plus' }) : ''}${btn('History', 'doc-history', { icon: 'history' })}${DS.allow_export ? btn('Export', 'doc-export', { icon: 'download' }) : ''}${can ? btn('', 'doc-pageset', { icon: 'settings', extra: 'aria-label="Page settings" title="Page settings"' }) : ''}</div><div id="dedit"></div>`;
   const host = $('#dedit'), mark = () => { if (!DIRTY) { dirty(true); setSave('Unsaved changes'); } if (DS.autosave && can) { clearTimeout(saveT); saveT = setTimeout(() => save(true), 2500); } };
-  if (!can) { host.innerHTML = `<div class="card"><div class="bd md" id="rd"></div></div>`; await MD.show($('#rd'), PAGE.editor === 'diagram' ? '```mermaid\n' + PAGE.body + '\n```' : PAGE.body, th); return; }
-  if (PAGE.editor === 'blocks') ED = MD.blocks(host, { blocks: PAGE.blocks, mermaidTheme: th, onChange: mark });
-  else if (PAGE.editor === 'diagram') ED = MD.diagram(host, { value: PAGE.body, mermaidTheme: th, onChange: mark });
-  else ED = MD.editor(host, { value: PAGE.body, mermaidTheme: th, onChange: mark });
+  if (!can) { host.innerHTML = `<div class="card"><div class="bd md" id="rd"></div></div>`; await MD.show($('#rd'), PAGE.body, th, PAGE.editor); return; }
+  ED = MD.editor(host, { value: PAGE.body, mermaidTheme: th, onChange: mark, kind: PAGE.editor });
   $('#dtitle').addEventListener('input', mark); $('#dtags').addEventListener('input', mark);
 }
-const payload = (extra = {}) => ({ title: $('#dtitle').value.trim() || 'Untitled', body: PAGE.editor === 'blocks' ? ED.markdown() : ED.get(), blocks: PAGE.editor === 'blocks' ? ED.get() : null, editor: PAGE.editor, tags: $('#dtags').value, parent_id: PAGE.parent_id, base_version: PAGE.version, ...extra });
+const payload = (extra = {}) => ({ title: $('#dtitle').value.trim() || 'Untitled', body: ED.get(), blocks: null, editor: PAGE.editor, tags: $('#dtags').value, parent_id: PAGE.parent_id, base_version: PAGE.version, ...extra });
 async function save(auto) {
   if (!PAGE || !ED) return;
   clearTimeout(saveT); setSave('Saving…');
@@ -134,12 +132,13 @@ Object.assign(OD.acts, {
     const rows = await api(`/docs/pages/${PAGE.id}/versions`);
     OD.modal({ title: 'Version history', wide: true, footer: false, body: OD.table([{ h: 'Saved', f: r => fmt.date(r.created) }, { h: 'By', f: r => esc(r.author) }, { h: 'Title', f: r => esc(r.title) }, { h: 'Size', f: r => r.size + ' chars' }, { h: '', cls: 'right nowrap', f: r => btn('View', 'doc-vview', { id: r.id, cls: 'sm' }) + (OD.can('technician') ? ' ' + btn('Restore', 'doc-vrestore', { id: r.id, cls: 'sm primary' }) : '') }], rows, { empty: 'No earlier versions yet. A version is kept each time you save.' }) });
   },
-  'doc-vview': async el => { const v = await api(`/docs/pages/${PAGE.id}/versions/${el.dataset.id}`); const m = OD.modal({ title: `${v.title} — ${fmt.date(v.created)}`, wide: true, footer: false, body: '<div class="md" id="vv"></div>' }); await MD.show($('#vv', m.el), v.editor === 'diagram' ? '```mermaid\n' + v.body + '\n```' : v.body, DS.mermaid_theme); },
+  'doc-vview': async el => { const v = await api(`/docs/pages/${PAGE.id}/versions/${el.dataset.id}`); const m = OD.modal({ title: `${v.title} — ${fmt.date(v.created)}`, wide: true, footer: false, body: '<div class="md" id="vv"></div>' }); await MD.show($('#vv', m.el), v.body, DS.mermaid_theme, v.editor); },
   'doc-vrestore': el => OD.confirm('Restore this version? The current text is saved to history first, so nothing is lost.', async () => { await api(`/docs/pages/${PAGE.id}/restore/${el.dataset.id}`, { method: 'POST' }); OD.closeModals(); dirty(false); OD.toast('Restored', 'ok'); openPage(PAGE.id); }, { ok: 'Restore', danger: false }),
-  'doc-export': () => { const t = PAGE.title.replace(/[^\w\- ]+/g, '').trim() || 'page', body = PAGE.editor === 'blocks' ? ED.markdown() : PAGE.editor === 'diagram' ? '```mermaid\n' + ED.get() + '\n```' : ED.get();
-    OD.modal({ title: 'Export', ok: 'Download', body: field('Format', 'fmt', { opts: [['md', 'Markdown (.md)'], ['html', 'HTML (.html, diagrams as source)']] }),
-      onOk: m => { const f = OD.formData(m).fmt, md = `# ${PAGE.title}\n\n${body}\n`; if (f === 'md') OD.saveBlob(new Blob([md], { type: 'text/markdown' }), t + '.md');
-        else OD.saveBlob(new Blob([`<!doctype html><meta charset="utf-8"><title>${esc(PAGE.title)}</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem}pre{background:#f4f4f4;padding:1rem;overflow:auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 10px}blockquote{border-left:4px solid #888;margin-left:0;padding-left:1rem;color:#555}</style><h1>${esc(PAGE.title)}</h1>${MD.render(body).replace(/<div class="mermaid-box"[^>]*>/g, '<div>')}`], { type: 'text/html' }), t + '.html'); } }); },
+  'doc-export': () => { const t = PAGE.title.replace(/[^\w\- ]+/g, '').trim() || 'page', body = ED.get(), kind = PAGE.editor, ext = { markdown: 'md', html: 'html', bbcode: 'bbcode' }[kind] || 'txt';
+    OD.modal({ title: 'Export', ok: 'Download', body: field('Format', 'fmt', { opts: [['src', `Source (.${ext})`], ['html', 'Web page (.html, diagrams as source)']] }),
+      onOk: m => { const f = OD.formData(m).fmt; if (f === 'src') return OD.saveBlob(new Blob([body], { type: 'text/plain' }), t + '.' + ext);
+        const box = document.createElement('div'); box.append(MD.sanitize(MD.docHtml(body, kind)));
+        OD.saveBlob(new Blob([`<!doctype html><meta charset="utf-8"><title>${esc(PAGE.title)}</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem}pre{background:#f4f4f4;padding:1rem;overflow:auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 10px}blockquote{border-left:4px solid #888;margin-left:0;padding-left:1rem;color:#555}</style><h1>${esc(PAGE.title)}</h1>${box.innerHTML}`], { type: 'text/html' }), t + '.html'); } }); },
   'doc-pageset': () => {
     const opts = [['', '— top level —'], ...PAGES.filter(p => p.id !== PAGE.id).map(p => [p.id, p.title])];
     OD.modal({ title: 'Page settings', ok: 'Save', body: `${field('Location', 'parent_id', { value: PAGE.parent_id || '', opts })}${DS.allow_protection ? `<h3 class="mt">Password protection</h3>${field(PAGE.protected ? 'New password (blank keeps the current one)' : 'Password', 'password', { type: 'password', v: 'min:' + DS.min_password_length, hint: lockNote })}${PAGE.protected ? field('Remove password', 'remove_password', { type: 'checkbox' }) : ''}` : ''}${SPACE.published ? field('Hide from the published site', 'hide_public', { type: 'checkbox', value: PAGE.hide_public, hint: 'Use for drafts or internal notes in a published space. Its sub-pages are hidden too.' }) : ''}<div class="mt">${btn('Delete page', 'doc-delpage', { icon: 'trash', cls: 'danger' })}</div>`,

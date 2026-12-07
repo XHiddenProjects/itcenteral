@@ -1,0 +1,126 @@
+Dashboard
+Apparaten
+Kwetsbaarheden
+Naleving & MDM
+Helpdesk
+Uitrol
+Documentatie
+Netwerk
+Active Directory
+Taken & jobs
+Workflows
+Instellingen
+Mijn account
+Afmelden
+Operaties
+Service
+Infrastructuur
+Beheer
+Zoeken…
+Live
+Naar inhoud springen
+Opslaan
+Annuleren
+Sluiten
+Verwijderen
+Bewerken
+Apparaat toevoegen
+CSV importeren
+Exporteren
+Telefoon koppelen
+Nu scannen
+Selectie scannen
+Verbinding testen
+Overzicht
+Software
+Bijwerken
+Verwijderen
+Beheren
+Activiteit
+Naam
+Status
+Labels
+Laatste scan
+Laatst gezien
+Besturingssysteem
+Apparaat
+Rol
+Gebruikers
+Rollen
+Huidig wachtwoord
+Nieuw wachtwoord
+Wachtwoord wijzigen
+Uiterlijk
+Thema
+Licht
+Donker
+Systeem volgen
+Taal
+Automatisch detecteren
+Kritiek
+Hoog
+Gemiddeld
+Laag
+Open
+Opgelost
+In behandeling
+Wachtend
+Gesloten
+Actief
+Alle
+Ernst
+Bevinding
+CSV exporteren
+Nieuw ticket
+Tickets
+Kennisbank
+Prioriteit
+Toegewezen aan
+Bijgewerkt
+Pakketten
+Uitrollen
+Nieuw pakket
+Inloggegevens
+Server
+Plug-ins
+Updates
+Logboeken
+Auditlogboek
+Webhooks
+Ingeschakeld
+aan
+uit
+online
+offline
+Uitvoeren
+Goedkeuren
+Afwijzen
+Pauzeren
+Hervatten
+Recente uitvoeringen
+Recente activiteit
+Vloot per platform
+Apparaten online
+Open bevindingen
+Apparaten met hoogste risico
+Nalevingsscore
+Beveiliging
+Inventaris
+Hardware
+Opslag
+Geheugen
+Hostnaam
+Beschrijving
+Zoeken
+Gebruiker toevoegen
+Nieuwe rol
+Nieuwe workflow
+Geen tickets
+Nog niets hier
+Inloggen
+Gebruikersnaam
+Wachtwoord
+Verifiëren
+Terug naar apparaten
+Rechten
+Uiterlijk en taal

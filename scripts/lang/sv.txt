@@ -1,0 +1,126 @@
+Översikt
+Enheter
+Sårbarheter
+Efterlevnad och MDM
+Helpdesk
+Distribution
+Dokumentation
+Nätverk
+Active Directory
+Uppgifter och jobb
+Arbetsflöden
+Inställningar
+Mitt konto
+Logga ut
+Drift
+Tjänst
+Infrastruktur
+Administration
+Sök…
+Live
+Hoppa till innehåll
+Spara
+Avbryt
+Stäng
+Ta bort
+Redigera
+Lägg till enhet
+Importera CSV
+Exportera
+Anslut en telefon
+Skanna nu
+Skanna valda
+Testa anslutning
+Översikt
+Programvara
+Uppdatera
+Avinstallera
+Hantera
+Aktivitet
+Namn
+Status
+Taggar
+Senaste skanning
+Senast sedd
+Operativsystem
+Enhet
+Roll
+Användare
+Roller
+Nuvarande lösenord
+Nytt lösenord
+Byt lösenord
+Utseende
+Tema
+Ljust
+Mörkt
+Följ systemet
+Språk
+Identifiera automatiskt
+Kritisk
+Hög
+Medel
+Låg
+Öppen
+Löst
+Pågår
+Väntar
+Stängd
+Aktiv
+Alla
+Allvarlighet
+Fynd
+Exportera CSV
+Nytt ärende
+Ärenden
+Kunskapsbas
+Prioritet
+Ansvarig
+Uppdaterad
+Paket
+Distributioner
+Nytt paket
+Inloggningsuppgifter
+Server
+Tillägg
+Uppdateringar
+Loggar
+Granskningslogg
+Webhooks
+Aktiverad
+på
+av
+online
+offline
+Kör
+Godkänn
+Avvisa
+Pausa
+Återuppta
+Senaste körningar
+Senaste aktivitet
+Flotta per plattform
+Enheter online
+Öppna fynd
+Enheter med högst risk
+Efterlevnadspoäng
+Säkerhet
+Inventering
+Hårdvara
+Lagring
+Minne
+Värdnamn
+Beskrivning
+Sök
+Lägg till användare
+Ny roll
+Nytt arbetsflöde
+Inga ärenden
+Inget här ännu
+Logga in
+Användarnamn
+Lösenord
+Verifiera
+Tillbaka till enheter
+Behörigheter
+Utseende och språk

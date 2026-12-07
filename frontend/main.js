@@ -7,7 +7,7 @@ const root = () => $('#root');
 const NAV = [
   ['Operations', [['dashboard', 'Dashboard', 'dashboard'], ['devices', 'Devices', 'monitor'], ['vulns', 'Vulnerabilities', 'shield'], ['compliance', 'Compliance & MDM', 'check']]],
   ['Service', [['helpdesk', 'Helpdesk', 'lifebuoy'], ['deploy', 'Deployment', 'package'], ['docs', 'Documentation', 'book']]],
-  ['Infrastructure', [['network', 'Network', 'globe'], ['ad', 'Active Directory', 'users', 'technician'], ['jobs', 'Jobs & tasks', 'clock']]],
+  ['Infrastructure', [['network', 'Network', 'globe'], ['ad', 'Active Directory', 'users', 'technician'], ['jobs', 'Jobs & tasks', 'clock'], ['workflows', 'Workflows', 'activity', 'technician']]],
   ['Admin', [['settings', 'Settings', 'settings']]],
 ];
 
@@ -32,7 +32,9 @@ function authScreen({ setup, mfa }) {
     ${OD.field('Username', 'username', { req: true, v: setup ? 'username' : '' })}
     ${OD.field('Password', 'password', { type: 'password', req: true, v: setup ? 'min:12' : '', hint: setup ? 'At least 12 characters' : '' })}
     <button class="btn primary" style="width:100%" id="authb">${setup ? 'Create account' : 'Sign in'}</button>
-    <div id="auth-err" class="field-err" role="alert" style="margin-top:12px"></div></form></div>`;
+    <div id="auth-err" class="field-err" role="alert" style="margin-top:12px"></div>
+    ${OD.i18n.list.length > 1 ? `<div style="margin-top:14px"><label class="muted" for="lang-pick" style="font-size:.8rem">Language</label><select id="lang-pick" aria-label="Language">${OD.i18n.options().map(([v, n]) => `<option value="${esc(v)}"${v === OD.i18n.current() ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>` : ''}</form></div>`;
+  const lp = $('#lang-pick'); if (lp) lp.addEventListener('change', () => OD.i18n.set(lp.value));
   $('#authf').addEventListener('submit', async e => {
     e.preventDefault(); if (!OD.validate($('#authf'))) return; const b = $('#authb'); b.disabled = true;
     try {
@@ -113,6 +115,7 @@ async function loadPlugins() {
 }
 
 async function boot() {
+  await OD.i18n.ready;
   try {
     if (OD.hasToken()) {
       try {

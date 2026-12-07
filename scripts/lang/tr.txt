@@ -1,0 +1,126 @@
+Pano
+Cihazlar
+Güvenlik açıkları
+Uyumluluk ve MDM
+Yardım masası
+Dağıtım
+Belgeler
+Ağ
+Active Directory
+Görevler ve işler
+İş akışları
+Ayarlar
+Hesabım
+Çıkış yap
+Operasyonlar
+Hizmet
+Altyapı
+Yönetim
+Ara…
+Canlı
+İçeriğe geç
+Kaydet
+İptal
+Kapat
+Sil
+Düzenle
+Cihaz ekle
+CSV içe aktar
+Dışa aktar
+Telefon bağla
+Şimdi tara
+Seçilenleri tara
+Bağlantıyı sına
+Genel bakış
+Yazılım
+Güncelle
+Kaldır
+Yönet
+Etkinlik
+Ad
+Durum
+Etiketler
+Son tarama
+Son görülme
+İşletim sistemi
+Cihaz
+Rol
+Kullanıcılar
+Roller
+Geçerli parola
+Yeni parola
+Parolayı değiştir
+Görünüm
+Tema
+Açık
+Koyu
+Sistemi izle
+Dil
+Otomatik algıla
+Kritik
+Yüksek
+Orta
+Düşük
+Açık
+Çözüldü
+Devam ediyor
+Bekliyor
+Kapalı
+Etkin
+Tümü
+Önem
+Bulgu
+CSV dışa aktar
+Yeni talep
+Talepler
+Bilgi bankası
+Öncelik
+Atanan
+Güncellendi
+Paketler
+Dağıtımlar
+Yeni paket
+Kimlik bilgileri
+Sunucu
+Eklentiler
+Güncellemeler
+Günlükler
+Denetim günlüğü
+Web kancaları
+Etkin
+açık
+kapalı
+çevrimiçi
+çevrimdışı
+Çalıştır
+Onayla
+Reddet
+Duraklat
+Sürdür
+Son çalıştırmalar
+Son etkinlik
+Platforma göre cihaz grubu
+Çevrimiçi cihazlar
+Açık bulgular
+En riskli cihazlar
+Uyumluluk puanı
+Güvenlik
+Envanter
+Donanım
+Depolama
+Bellek
+Ana makine adı
+Açıklama
+Ara
+Kullanıcı ekle
+Yeni rol
+Yeni iş akışı
+Talep yok
+Henüz bir şey yok
+Oturum aç
+Kullanıcı adı
+Parola
+Doğrula
+Cihazlara dön
+Ayrıcalıklar
+Görünüm ve dil

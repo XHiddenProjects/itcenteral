@@ -1,0 +1,126 @@
+Übersicht
+Geräte
+Schwachstellen
+Compliance & MDM
+Helpdesk
+Verteilung
+Dokumentation
+Netzwerk
+Active Directory
+Aufgaben & Jobs
+Workflows
+Einstellungen
+Mein Konto
+Abmelden
+Betrieb
+Service
+Infrastruktur
+Administration
+Suchen…
+Live
+Zum Inhalt springen
+Speichern
+Abbrechen
+Schließen
+Löschen
+Bearbeiten
+Gerät hinzufügen
+CSV importieren
+Exportieren
+Telefon verbinden
+Jetzt scannen
+Auswahl scannen
+Verbindung testen
+Überblick
+Software
+Aktualisieren
+Deinstallieren
+Verwalten
+Aktivität
+Name
+Status
+Tags
+Letzter Scan
+Zuletzt gesehen
+Betriebssystem
+Gerät
+Rolle
+Benutzer
+Rollen
+Aktuelles Passwort
+Neues Passwort
+Passwort ändern
+Darstellung
+Design
+Hell
+Dunkel
+Wie System
+Sprache
+Automatisch erkennen
+Kritisch
+Hoch
+Mittel
+Niedrig
+Offen
+Gelöst
+In Bearbeitung
+Wartend
+Geschlossen
+Aktiv
+Alle
+Schweregrad
+Befund
+CSV exportieren
+Neues Ticket
+Tickets
+Wissensdatenbank
+Priorität
+Bearbeiter
+Aktualisiert
+Pakete
+Verteilungen
+Neues Paket
+Zugangsdaten
+Server
+Plugins
+Updates
+Protokolle
+Audit-Protokoll
+Webhooks
+Aktiviert
+an
+aus
+online
+offline
+Ausführen
+Genehmigen
+Ablehnen
+Pausieren
+Fortsetzen
+Letzte Ausführungen
+Letzte Aktivität
+Flotte nach Plattform
+Geräte online
+Offene Befunde
+Geräte mit höchstem Risiko
+Compliance-Wert
+Sicherheit
+Inventar
+Hardware
+Speicher
+Arbeitsspeicher
+Hostname
+Beschreibung
+Suche
+Benutzer hinzufügen
+Neue Rolle
+Neuer Workflow
+Keine Tickets
+Noch nichts vorhanden
+Anmelden
+Benutzername
+Passwort
+Bestätigen
+Zurück zu den Geräten
+Berechtigungen
+Darstellung und Sprache

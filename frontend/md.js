@@ -27,25 +27,31 @@ function inline(s) {
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
 }
 MD.inline = inline;
-/* fenced code: highlighted by hl.js when the language is known (the label comes from the fence, escaped) */
+/* fenced code: the language label comes from the fence (escaped); Prism colours it after the page is mounted (MD.enhance) */
 const codeBlock = (code, lang) => { const l = String(lang || '').toLowerCase().replace(/[^\w+#.-]/g, '');
-  const hi = window.ITCHighlight ? window.ITCHighlight(code, l) : esc(code);
-  return `<div class="cb"><button type="button" class="cb-copy" data-copy-code aria-label="Copy code to clipboard">Copy</button><pre${l ? ` data-lang="${esc(l)}"` : ''}><code${l ? ` class="lang-${esc(l)}"` : ''}>${hi}</code></pre></div>`; };
-/* one delegated handler for every rendered code block (app, editors preview and the public docs site) */
+  return `<pre class="line-numbers"><code class="language-${esc(l || 'none')}">${esc(code)}</code></pre>`; };
+/* copy button for plain command boxes (.cb: enrolment commands, GPS reporter...). Documents use Prism's own toolbar instead. */
 if (!window.__cbCopy) {
   window.__cbCopy = true;
   document.addEventListener('click', async e => {
     const b = e.target.closest && e.target.closest('[data-copy-code]'); if (!b) return;
     const code = b.parentElement.querySelector('pre code'); if (!code) return;
     const text = code.textContent;
-    let ok = false;
-    try { await navigator.clipboard.writeText(text); ok = true; } catch (x) {
-      const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;opacity:0';
-      document.body.appendChild(t); t.select(); try { ok = document.execCommand('copy'); } catch (y) { ok = false; } t.remove();
-    }
+    const ok = window.OD && OD.copyRaw ? await OD.copyRaw(text) : false;
     b.textContent = ok ? 'Copied' : 'Press Ctrl+C'; b.classList.toggle('done', ok);
     clearTimeout(b._t); b._t = setTimeout(() => { b.textContent = 'Copy'; b.classList.remove('done'); }, 1800);
   });
+}
+/* Prism's own copy button: route it through OD.copyRaw so it also works on plain-http installs (capture phase, replaces Prism's handler) */
+if (!window.__prismCopy) {
+  window.__prismCopy = true;
+  document.addEventListener('click', async e => {
+    const b = e.target.closest && e.target.closest('.copy-to-clipboard-button'); if (!b) return;
+    const pre = b.closest('.code-toolbar') && b.closest('.code-toolbar').querySelector('pre'); const code = pre && pre.querySelector('code'); if (!code) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    const ok = await OD.copyRaw(code.textContent); const sp = b.querySelector('span') || b;
+    sp.textContent = ok ? 'Copied!' : 'Press Ctrl+C to copy'; clearTimeout(b._t); b._t = setTimeout(() => { sp.textContent = 'Copy'; }, 2500);
+  }, true);
 }
 MD.render = src => {
   const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n'); const out = []; let i = 0;
@@ -64,7 +70,7 @@ MD.render = src => {
     if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*$/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
     if (/^\s*>/.test(l)) { const buf = []; while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, '')); const al = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|SUCCESS|DANGER)\][ \t]*(.*)$/i.exec(buf[0] || '');
-      if (al) { const rawK = ({ info: 'note', success: 'tip', danger: 'caution' })[al[1].toLowerCase()] || al[1].toLowerCase(); const k = Object.prototype.hasOwnProperty.call(ALERTS, rawK) ? rawK : 'note'; const ti = al[2].trim() || ALERTS[k][0];
+      if (al) { const k = ({ info: 'note', success: 'tip', danger: 'caution' })[al[1].toLowerCase()] || al[1].toLowerCase(), ti = al[2].trim() || ALERTS[k][0];
         out.push(`<div class="alert alert-${k}" role="note"><p class="alert-t"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ALERTS[k][1]}</svg><span>${esc(ti)}</span></p>${MD.render(buf.slice(1).join('\n'))}</div>`); continue; }
       out.push(`<blockquote>${MD.render(buf.join('\n'))}</blockquote>`); continue; }
     if (isTable(l, lines[i + 1])) {
@@ -123,25 +129,7 @@ MD.mermaid = async (root, theme) => {
     catch (e) { document.getElementById('dmmd' + mmCount)?.remove(); b.innerHTML = `<div class="mermaid-err">Diagram error: ${esc(String(e.message || e).split('\n').slice(0, 3).join('\n'))}</div>`; }
   }
 };
-const sanitizeRenderedDom = root => {
-  const blockedTags = new Set(['script', 'style', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'form']);
-  root.querySelectorAll('*').forEach(node => {
-    const tag = node.tagName.toLowerCase();
-    if (blockedTags.has(tag)) { node.remove(); return; }
-    [...node.attributes].forEach(attr => {
-      const n = attr.name.toLowerCase(), v = attr.value || '';
-      if (n.startsWith('on')) node.removeAttribute(attr.name);
-      else if ((n === 'href' || n === 'src' || n === 'xlink:href') && /^\s*(javascript:|vbscript:|data:text\/html)/i.test(v)) node.removeAttribute(attr.name);
-    });
-  });
-};
-MD.show = (el, src, theme) => {
-  const tmp = document.createElement('div');
-  tmp.innerHTML = MD.render(src);
-  sanitizeRenderedDom(tmp);
-  el.replaceChildren(...tmp.childNodes);
-  return MD.mermaid(el, theme);
-};
+
 
 const DIAGRAMS = {
   Flowchart: 'flowchart TD\n  A[Start] --> B{Decision}\n  B -- Yes --> C[Do it]\n  B -- No --> D[Skip]\n  C --> E[End]\n  D --> E',
@@ -158,7 +146,134 @@ const DIAGRAMS = {
 MD.DIAGRAMS = DIAGRAMS;
 const diagramOpts = () => `<option value="">Insert diagram…</option>${Object.keys(DIAGRAMS).map(k => `<option>${esc(k)}</option>`).join('')}`;
 
-/* ---------- Markdown editor ---------- */
+
+/* ---------- sanitiser: everything shown from a document goes through here ----------
+   Text is parsed with DOMParser (which never runs scripts) and rebuilt element by element from an allow-list of tags,
+   attributes, classes and CSS properties. Nothing the author typed is ever assigned to innerHTML. */
+const HTMLNS = 'http://www.w3.org/1999/xhtml', SVGNS = 'http://www.w3.org/2000/svg';
+const TAGS = new Set('a abbr b blockquote br caption code col colgroup dd del details div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol p pre q s samp section small span strong sub summary sup table tbody td tfoot th thead tr u ul'.split(' '));
+const SVG_TAGS = new Set('svg path circle line polyline polygon rect g'.split(' '));
+const DROP = new Set('script style iframe frame frameset object embed applet link meta base form textarea select option noscript template title head audio video source track canvas math xmp plaintext noembed button'.split(' '));
+const ATTR_ALL = new Set(['title', 'lang', 'dir', 'role', 'data-lang', 'data-src']);
+const ATTR_BY = { td: ['colspan', 'rowspan', 'align'], th: ['colspan', 'rowspan', 'align', 'scope'], ol: ['start', 'type'], details: ['open'], img: ['alt', 'width', 'height'], input: ['checked', 'disabled'], col: ['span'] };
+const ATTR_SVG = new Set('viewBox width height fill stroke stroke-width stroke-linecap stroke-linejoin d cx cy r x y x1 x2 y1 y2 points rx ry'.split(' '));
+const CLASS_OK = /^(?:alert(?:-[a-z]+)?|language-[\w+#.-]+|lang-[\w+#.-]+|line-numbers|task|mermaid(?:-box|-src)?|muted|center|spoiler|bb-[a-z0-9-]+)$/;
+const COLOR_OK = /^(?:#[0-9a-f]{3,8}|[a-z]{3,20}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*[\d.]+\s*)?\))$/i;
+const hrefOk = u => /^(?:https?:\/\/|mailto:|\/(?!\/)|#)/i.test(u.trim());
+const srcOk = u => /^(?:\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp);base64,)/i.test(u.trim());
+function cleanStyle(v) {
+  const out = [];
+  String(v).split(';').forEach(d => { const i = d.indexOf(':'); if (i < 0) return; const k = d.slice(0, i).trim().toLowerCase(), x = d.slice(i + 1).trim();
+    if (k === 'text-align' && /^(?:left|right|center|justify)$/.test(x)) out.push(`text-align:${x}`);
+    else if (k === 'color' && COLOR_OK.test(x)) out.push(`color:${x}`); });
+  return out.join(';');
+}
+function cleanNode(from, to) {
+  for (const n of [...from.childNodes]) {
+    if (n.nodeType === 3) { to.appendChild(document.createTextNode(n.nodeValue)); continue; }
+    if (n.nodeType !== 1) continue;
+    const t = n.localName, svg = n.namespaceURI === SVGNS;
+    if (DROP.has(t)) continue;
+    if (!svg && t === 'pre' && /(?:^|\s)mermaid(?:\s|$)/.test(n.getAttribute('class') || '')) { // <pre class="mermaid"> becomes a diagram
+      const d = document.createElement('div'); d.className = 'mermaid-box'; d.setAttribute('data-src', n.textContent);
+      const pre = document.createElement('pre'); pre.className = 'mermaid-src'; pre.textContent = n.textContent; d.appendChild(pre); to.appendChild(d); continue; }
+    if (svg ? !SVG_TAGS.has(t) : !TAGS.has(t)) { cleanNode(n, to); continue; } // unknown tag: keep its text, drop the tag
+    if (t === 'input' && (n.getAttribute('type') || '').toLowerCase() !== 'checkbox') continue;
+    const el = svg ? document.createElementNS(SVGNS, t) : document.createElement(t);
+    for (const a of [...n.attributes]) {
+      const k = a.name.toLowerCase(), v = a.value;
+      if (svg) { if (ATTR_SVG.has(a.name) && !/url\s*\(|javascript:/i.test(v)) el.setAttribute(a.name, v); continue; }
+      if (k === 'class') { const c = v.split(/\s+/).filter(x => CLASS_OK.test(x)); if (c.length) el.setAttribute('class', c.join(' ')); }
+      else if (k === 'style') { const st = cleanStyle(v); if (st) el.setAttribute('style', st); }
+      else if (k === 'href' && t === 'a') { if (hrefOk(v)) el.setAttribute('href', v.trim()); }
+      else if (k === 'src' && t === 'img') { if (srcOk(v)) el.setAttribute('src', v.trim()); }
+      else if (k.startsWith('aria-') || ATTR_ALL.has(k) || (ATTR_BY[t] || []).includes(k)) {
+        if (/^(?:width|height|colspan|rowspan|start|span)$/.test(k) && !/^\d{1,4}$/.test(v)) continue;
+        el.setAttribute(k, v); }
+    }
+    if (t === 'a') { el.setAttribute('rel', 'noopener noreferrer'); const h = el.getAttribute('href') || ''; if (h && !h.startsWith('#') && !h.startsWith('/')) el.setAttribute('target', '_blank'); }
+    if (t === 'input') { el.setAttribute('type', 'checkbox'); el.setAttribute('disabled', ''); }
+    if (t === 'svg') { el.setAttribute('aria-hidden', 'true'); }
+    cleanNode(n, el); to.appendChild(el);
+  }
+}
+MD.sanitize = html => {
+  const doc = new DOMParser().parseFromString('<!doctype html><body>' + String(html || ''), 'text/html');
+  const frag = document.createDocumentFragment(); cleanNode(doc.body, frag); return frag;
+};
+MD.mount = (el, html) => { el.replaceChildren(MD.sanitize(html)); };
+
+/* ---------- BBCode ----------
+   [b] [i] [u] [s] [sub] [sup] [code] [code=lang] [quote] [quote=Name] [url] [url=link] [img] [color=red] [size=1-7] [center] [left] [right]
+   [list] [list=1] [*] [table] [tr] [th] [td] [h1]-[h3] [hr] [spoiler] [note] [tip] [warning] [mermaid] [noparse].  Unknown tags stay as text. */
+const BB_SIMPLE = { b: 'strong', i: 'em', u: 'u', s: 'del', sub: 'sub', sup: 'sup', h1: 'h1', h2: 'h2', h3: 'h3', table: 'table', tr: 'tr', th: 'th', td: 'td', center: 'div class="center"', left: 'div style="text-align:left"', right: 'div style="text-align:right"' };
+const BB_ALERT = { note: 'note', tip: 'tip', warning: 'warning', important: 'important', caution: 'caution' };
+const closeOf = o => o.split(' ')[0];
+MD.bbcode = src => {
+  const text = String(src || '').replace(/\r\n?/g, '\n'), out = [], stack = []; let i = 0;
+  const re = /\[(\/?)([a-z0-9*]+)(?:=([^\]\n]{0,300}))?\]/gi, esct = esc;
+  const raw = (name, from) => { const m = new RegExp('\\[/' + name + '\\]', 'i').exec(text.slice(from)); return m ? [text.slice(from, from + m.index), from + m.index + m[0].length] : [text.slice(from), text.length]; };
+  let m;
+  while ((m = re.exec(text))) {
+    out.push(esct(text.slice(i, m.index))); i = re.lastIndex;
+    const close = !!m[1], name = m[2].toLowerCase(), arg = m[3] === undefined ? '' : m[3].trim();
+    const known = name in BB_SIMPLE || name in BB_ALERT || ['code', 'quote', 'url', 'img', 'color', 'size', 'list', '*', 'hr', 'spoiler', 'mermaid', 'noparse', 'email'].includes(name);
+    if (!known) { out.push(esct(m[0])); continue; }
+    if (close) { // close the nearest matching open tag, closing anything opened inside it
+      const k = stack.map(x => x.name).lastIndexOf(name);
+      if (k < 0) { out.push(esct(m[0])); continue; }
+      while (stack.length > k) { const t = stack.pop(); out.push(t.end); }
+      continue; }
+    if (name === 'hr') { out.push('<hr>'); continue; }
+    if (name === 'noparse') { const [t, nx] = raw('noparse', i); out.push(esct(t)); i = re.lastIndex = nx; continue; }
+    if (name === 'code') { const [t, nx] = raw('code', i); const l = /^[\w+#.-]{1,30}$/.test(arg) ? arg.toLowerCase() : 'none'; out.push(`<pre class="line-numbers"><code class="language-${esc(l)}">${esct(t.replace(/^\n/, ''))}</code></pre>`); i = re.lastIndex = nx; continue; }
+    if (name === 'mermaid') { const [t, nx] = raw('mermaid', i); out.push(`<pre class="mermaid">${esct(t.replace(/^\n/, ''))}</pre>`); i = re.lastIndex = nx; continue; }
+    if (name === 'img') { const [t, nx] = raw('img', i); const u = t.trim(); out.push(srcOk(u) ? `<img src="${esc(u)}" alt="">` : esct(m[0] + t + '[/img]')); i = re.lastIndex = nx; continue; }
+    if (name === 'email') { const [t, nx] = raw('email', i); const u = t.trim(); out.push(/^[^\s@<>"]+@[^\s@<>"]+$/.test(u) ? `<a href="mailto:${esc(u)}">${esc(u)}</a>` : esct(t)); i = re.lastIndex = nx; continue; }
+    if (name === 'url') {
+      if (arg) { out.push(hrefOk(arg) ? `<a href="${esc(arg)}">` : '<span>'); stack.push({ name, end: hrefOk(arg) ? '</a>' : '</span>' }); }
+      else { const [t, nx] = raw('url', i); const u = t.trim(); out.push(hrefOk(u) ? `<a href="${esc(u)}">${esct(u)}</a>` : esct(t)); i = re.lastIndex = nx; }
+      continue; }
+    if (name === 'quote') { out.push(`<blockquote>${arg ? `<p><b>${esc(arg)}</b> wrote:</p>` : ''}`); stack.push({ name, end: '</blockquote>' }); continue; }
+    if (name === 'color') { out.push(COLOR_OK.test(arg) ? `<span style="color:${esc(arg)}">` : '<span>'); stack.push({ name, end: '</span>' }); continue; }
+    if (name === 'size') { const n = Math.min(7, Math.max(1, parseInt(arg, 10) || 3)); out.push(`<span class="bb-size-${n}">`); stack.push({ name, end: '</span>' }); continue; }
+    if (name === 'spoiler') { out.push(`<details class="spoiler"><summary>${arg ? esc(arg) : 'Spoiler'}</summary>`); stack.push({ name, end: '</details>' }); continue; }
+    if (name in BB_ALERT) { const k = BB_ALERT[name]; out.push(`<div class="alert alert-${k}" role="note"><p class="alert-t">${ALERTS[k][0]}</p>`); stack.push({ name, end: '</div>' }); continue; }
+    if (name === 'list') { const o = /^(1|a|A|i|I)$/.test(arg); out.push(o ? `<ol${arg === '1' ? '' : ` type="${arg}"`}>` : '<ul>'); stack.push({ name, end: o ? '</ol>' : '</ul>' }); continue; }
+    if (name === '*') { const top = stack[stack.length - 1]; if (top && top.name === '*') out.push(stack.pop().end); out.push('<li>'); stack.push({ name: '*', end: '</li>' }); continue; }
+    const tag = BB_SIMPLE[name]; out.push(`<${tag}>`); stack.push({ name, end: `</${closeOf(tag)}>` });
+  }
+  out.push(esct(text.slice(i)));
+  while (stack.length) out.push(stack.pop().end);
+  return out.join('').replace(/\n/g, '<br>').replace(/(<\/(?:pre|ul|ol|li|table|tr|blockquote|h[1-3]|details|div)>|<(?:ul|ol|table|tr)[^>]*>)<br>/g, '$1');
+};
+/* the one entry point every page view uses: kind is markdown, html or bbcode (older pages without a kind are Markdown) */
+MD.docHtml = (src, kind) => kind === 'html' ? String(src || '') : kind === 'bbcode' ? MD.bbcode(src) : MD.render(src);
+
+/* ---------- Prism (vendored, lazy): every language, line numbers and a button bar on each code block ---------- */
+let prismP = null;
+const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); });
+const prismLoad = () => prismP || (prismP = (async () => {
+  window.Prism = { manual: true, disableWorkerMessageHandler: true };
+  await loadScript('/vendor/prism/prism.bundle.min.js');
+  const P = window.Prism; P.plugins.autoloader.languages_path = '/vendor/prism/components/';
+  const btn = (label, title, fn) => env => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.title = title; b.addEventListener('click', () => fn(env, b)); return b; };
+  P.plugins.toolbar.registerButton('wrap', btn('Wrap', 'Wrap long lines', (env, b) => { const pre = env.element.parentElement; pre.classList.toggle('wrap'); b.textContent = pre.classList.contains('wrap') ? 'No wrap' : 'Wrap'; window.dispatchEvent(new Event('resize')); }));
+  P.plugins.toolbar.registerButton('download', btn('Download', 'Download this code as a file', env => { OD.saveBlob(new Blob([env.element.textContent], { type: 'text/plain' }), 'code-' + ((env.language || 'text').replace(/[^\w-]/g, '') || 'text') + '.txt'); }));
+  return P;
+})().catch(e => { prismP = null; throw e; }));
+let langP = null;
+MD.languages = () => langP || (langP = fetch('/vendor/prism/languages.json').then(r => r.json()).then(j => j.languages).catch(() => ({ bash: 'Bash', powershell: 'PowerShell', python: 'Python', javascript: 'JavaScript', json: 'JSON', yaml: 'YAML', sql: 'SQL', markup: 'HTML / XML', css: 'CSS' })));
+/* colour every code block under root (a no-op for blocks already done or very large) */
+MD.highlight = async root => {
+  const codes = $$('pre > code', root).filter(c => !c.closest('.mermaid-box') && !c.dataset.hl && c.textContent.length < 150000); if (!codes.length) return;
+  let P; try { P = await prismLoad(); } catch (e) { return; }
+  codes.forEach(c => { c.dataset.hl = '1'; c.parentElement.classList.add('line-numbers'); if (!/(?:^|\s)language-/.test(c.className)) c.className = 'language-none'; try { P.highlightElement(c); } catch (e) { /* leave the block plain */ } });
+};
+/* show a document: sanitise, mount, then diagrams and syntax colours */
+MD.show = (el, src, theme, kind) => { MD.mount(el, MD.docHtml(src, kind)); return Promise.all([MD.mermaid(el, theme), MD.highlight(el)]); };
+
+/* ---------- editors: Markdown, HTML, BBCode (tabs, line numbers, live preview) ---------- */
 const wrap = (ta, a, b = a, ph = 'text') => {
   const s = ta.selectionStart, e = ta.selectionEnd, sel = ta.value.slice(s, e) || ph;
   ta.setRangeText(a + sel + b, s, e, 'end'); ta.setSelectionRange(s + a.length, s + a.length + sel.length); ta.focus(); ta.dispatchEvent(new Event('input'));
@@ -168,96 +283,94 @@ const linePrefix = (ta, p) => {
   const blk = v.slice(a, b).split('\n').map((l, i) => typeof p === 'function' ? p(l, i) : p + l).join('\n'); ta.setRangeText(blk, a, b, 'select'); ta.focus(); ta.dispatchEvent(new Event('input'));
 };
 const insertAt = (ta, text) => { const s = ta.selectionStart; const pre = s && ta.value[s - 1] !== '\n' ? '\n\n' : ''; ta.setRangeText(pre + text + '\n', s, ta.selectionEnd, 'end'); ta.focus(); ta.dispatchEvent(new Event('input')); };
-const TB = [['bold', 'Bold (Ctrl+B)', t => wrap(t, '**')], ['italic', 'Italic (Ctrl+I)', t => wrap(t, '*')], ['code', 'Inline code', t => wrap(t, '`', '`', 'code')], null,
+const put = (ta, text) => { ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end'); ta.focus(); ta.dispatchEvent(new Event('input')); };
+const ask = (ta, a, b, ph) => wrap(ta, a, b, ph);
+
+const TB_MD = [['bold', 'Bold (Ctrl+B)', t => wrap(t, '**')], ['italic', 'Italic (Ctrl+I)', t => wrap(t, '*')], ['code', 'Inline code', t => wrap(t, '`', '`', 'code')], null,
   ['H1', 'Heading 1', t => linePrefix(t, '# ')], ['H2', 'Heading 2', t => linePrefix(t, '## ')], ['H3', 'Heading 3', t => linePrefix(t, '### ')], null,
-  ['list', 'Bulleted list', t => linePrefix(t, '- ')], ['1.', 'Numbered list', t => linePrefix(t, (l, i) => `${i + 1}. ${l}`)], ['☑', 'Task list', t => linePrefix(t, '- [ ] ')], ['quote', 'Quote', t => linePrefix(t, '> ')], ['alert', 'Alert box (> [!NOTE], TIP, IMPORTANT, WARNING, CAUTION)', t => linePrefix(t, (l, i) => (i ? '> ' : '> [!NOTE]\n> ') + l)], null,
+  ['list', 'Bulleted list', t => linePrefix(t, '- ')], ['1.', 'Numbered list', t => linePrefix(t, (l, i) => `${i + 1}. ${l}`)], ['☑', 'Task list', t => linePrefix(t, '- [ ] ')], ['quote', 'Quote', t => linePrefix(t, '> ')],
+  ['alert', 'Alert box (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION])', t => insertAt(t, '> [!NOTE]\n> Text')], null,
   ['link', 'Link (Ctrl+K)', t => { const s = t.selectionStart, sel = t.value.slice(s, t.selectionEnd) || 'link text'; t.setRangeText(`[${sel}](https://)`, s, t.selectionEnd, 'end'); t.focus(); t.dispatchEvent(new Event('input')); }],
-  ['grid', 'Table', t => insertAt(t, '| Column A | Column B |\n| --- | --- |\n| Cell | Cell |')], ['code', 'Code block', t => insertAt(t, '```\ncode\n```'), 'file'], ['—', 'Divider', t => insertAt(t, '---')]];
-MD.editor = (host, { value = '', onChange, mermaidTheme, readOnly } = {}) => {
-  host.innerHTML = `<div class="ed"><div class="ed-bar" role="toolbar" aria-label="Formatting">${TB.map(b => b ? `<button type="button" class="btn ghost sm" title="${esc(b[1])}" aria-label="${esc(b[1])}" data-tb="${esc(b[0])}">${['bold', 'italic', 'code', 'link', 'grid', 'list', 'quote'].includes(b[0]) ? icon(b[3] || b[0]) : esc(b[3] ? 'Code' : b[0])}</button>` : '<span class="sep"></span>').join('')}
-    <select data-cb aria-label="Insert code block with highlighting" style="width:auto;padding:3px 8px"><option value="">Code block…</option>${(window.ITCHighlight ? window.ITCHighlight.languages : []).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>
-    <select data-dg aria-label="Insert diagram" style="width:auto;padding:3px 8px">${diagramOpts()}</select><span class="grow"></span>
-    <button type="button" class="btn ghost sm" data-vm="only-edit">Write</button><button type="button" class="btn ghost sm" data-vm="">Split</button><button type="button" class="btn ghost sm" data-vm="only-view">Preview</button></div>
-    <div class="ed-split"><textarea class="ed-src" spellcheck="true" aria-label="Markdown source" ${readOnly ? 'readonly' : ''}></textarea><div class="ed-prev md" aria-live="off"></div></div></div>`;
-  const ta = $('.ed-src', host), pv = $('.ed-prev', host), split = $('.ed-split', host); ta.value = value; let t = null;
-  $('[data-cb]', host).addEventListener('change', e => { const k = e.target.value; e.target.selectedIndex = 0; insertAt(ta, '```' + k + '\ncode\n```'); });
-  const paint = () => MD.show(pv, ta.value, mermaidTheme);
-  ta.addEventListener('input', () => { onChange && onChange(ta.value); clearTimeout(t); t = setTimeout(paint, 250); });
+  ['grid', 'Table', t => insertAt(t, '| Column A | Column B |\n| --- | --- |\n| Cell | Cell |')], ['—', 'Divider', t => insertAt(t, '---')]];
+const TB_HTML = [['bold', 'Bold', t => wrap(t, '<strong>', '</strong>')], ['italic', 'Italic', t => wrap(t, '<em>', '</em>')], ['underline', 'Underline', t => wrap(t, '<u>', '</u>')], ['code', 'Inline code', t => wrap(t, '<code>', '</code>', 'code')], null,
+  ['H1', 'Heading 1', t => wrap(t, '<h1>', '</h1>', 'Heading')], ['H2', 'Heading 2', t => wrap(t, '<h2>', '</h2>', 'Heading')], ['H3', 'Heading 3', t => wrap(t, '<h3>', '</h3>', 'Heading')], ['para', 'Paragraph', t => wrap(t, '<p>', '</p>')], null,
+  ['list', 'Bulleted list', t => insertAt(t, '<ul>\n\t<li>Item</li>\n\t<li>Item</li>\n</ul>')], ['1.', 'Numbered list', t => insertAt(t, '<ol>\n\t<li>Item</li>\n\t<li>Item</li>\n</ol>')], ['quote', 'Quote', t => wrap(t, '<blockquote>', '</blockquote>', 'Quote')],
+  ['alert', 'Alert box', t => insertAt(t, '<div class="alert alert-note"><p class="alert-t">Note</p><p>Text</p></div>')], null,
+  ['link', 'Link', t => wrap(t, '<a href="https://">', '</a>', 'link text')], ['image', 'Image (from this server or a data: image)', t => put(t, '<img src="/kb/dashboard.png" alt="Description">')],
+  ['grid', 'Table', t => insertAt(t, '<table>\n\t<thead><tr><th>Column A</th><th>Column B</th></tr></thead>\n\t<tbody><tr><td>Cell</td><td>Cell</td></tr></tbody>\n</table>')], ['—', 'Divider', t => insertAt(t, '<hr>')],
+  ['mermaid', 'Diagram (Mermaid)', t => insertAt(t, '<pre class="mermaid">\n' + DIAGRAMS.Flowchart + '\n</pre>')]];
+const TB_BB = [['bold', 'Bold', t => wrap(t, '[b]', '[/b]')], ['italic', 'Italic', t => wrap(t, '[i]', '[/i]')], ['underline', 'Underline', t => wrap(t, '[u]', '[/u]')], ['strike', 'Strikethrough', t => wrap(t, '[s]', '[/s]')], ['code', 'Inline code', t => wrap(t, '[code]', '[/code]', 'code')], null,
+  ['H1', 'Heading 1', t => wrap(t, '[h1]', '[/h1]', 'Heading')], ['H2', 'Heading 2', t => wrap(t, '[h2]', '[/h2]', 'Heading')], ['H3', 'Heading 3', t => wrap(t, '[h3]', '[/h3]', 'Heading')], null,
+  ['list', 'Bulleted list', t => insertAt(t, '[list]\n[*] Item\n[*] Item\n[/list]')], ['1.', 'Numbered list', t => insertAt(t, '[list=1]\n[*] Item\n[*] Item\n[/list]')], ['quote', 'Quote', t => wrap(t, '[quote]', '[/quote]', 'Quote')],
+  ['alert', 'Alert box ([note] [tip] [warning] [important] [caution])', t => wrap(t, '[note]', '[/note]', 'Text')], null,
+  ['link', 'Link', t => wrap(t, '[url=https://]', '[/url]', 'link text')], ['image', 'Image', t => put(t, '[img]/kb/dashboard.png[/img]')], ['color', 'Colour', t => wrap(t, '[color=red]', '[/color]')], ['center', 'Centre', t => wrap(t, '[center]', '[/center]')],
+  ['grid', 'Table', t => insertAt(t, '[table]\n[tr][th]Column A[/th][th]Column B[/th][/tr]\n[tr][td]Cell[/td][td]Cell[/td][/tr]\n[/table]')], ['—', 'Divider', t => insertAt(t, '[hr]')], ['spoiler', 'Spoiler', t => wrap(t, '[spoiler=Title]', '[/spoiler]', 'Hidden text')],
+  ['mermaid', 'Diagram (Mermaid)', t => insertAt(t, '[mermaid]\n' + DIAGRAMS.Flowchart + '\n[/mermaid]')]];
+const TOOLBARS = { markdown: TB_MD, html: TB_HTML, bbcode: TB_BB };
+const CODE_FENCE = { markdown: (l, c) => '```' + l + '\n' + c + '\n```', html: (l, c) => `<pre><code class="language-${l || 'none'}">${esc(c)}</code></pre>`, bbcode: (l, c) => `[code${l ? '=' + l : ''}]\n${c}\n[/code]` };
+const COMMON_LANGS = ['bash', 'powershell', 'batch', 'python', 'javascript', 'typescript', 'json', 'yaml', 'sql', 'markup', 'css', 'docker', 'diff', 'markdown', 'ini', 'toml', 'c', 'cpp', 'csharp', 'java', 'go', 'rust', 'php', 'ruby', 'lua', 'kotlin', 'swift', 'nginx', 'apacheconf', 'regex', 'xml-doc'];
+const KIND_NAME = { markdown: 'Markdown', html: 'HTML', bbcode: 'BBCode' };
+const bar = (kind) => TOOLBARS[kind].map((b, i) => b ? `<button type="button" class="btn ghost sm" title="${esc(b[1])}" aria-label="${esc(b[1])}" data-tb="${i}">${['bold', 'italic', 'code', 'link', 'list', 'quote', 'grid', 'image', 'underline', 'strike', 'color', 'center', 'spoiler', 'alert', 'mermaid', 'para'].includes(b[0]) ? icon({ bold: 'bold', italic: 'italic', code: 'code', link: 'link', list: 'list', quote: 'quote', grid: 'grid', image: 'image' }[b[0]] || 'file') : esc(b[0])}</button>` : '<span class="ed-sep" aria-hidden="true"></span>').join('');
+
+/* a textarea with a line-number gutter, real Tab characters (Esc then Tab leaves the box) and indent/outdent of whole selections */
+function codeArea(ta, { onInput } = {}) {
+  const wrapEl = document.createElement('div'); wrapEl.className = 'ed-code';
+  const gut = document.createElement('div'); gut.className = 'ed-gutter'; gut.setAttribute('aria-hidden', 'true');
+  ta.parentNode.insertBefore(wrapEl, ta); wrapEl.append(gut, ta); ta.setAttribute('wrap', 'off'); ta.spellcheck = false;
+  let lines = 0, trap = true;
+  const number = () => { const n = ta.value.split('\n').length; if (n !== lines) { lines = n; gut.textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n'); gut.style.minWidth = (String(n).length + 1.4) + 'ch'; } gut.scrollTop = ta.scrollTop; };
+  ta.addEventListener('scroll', () => { gut.scrollTop = ta.scrollTop; });
+  ta.addEventListener('input', () => { number(); onInput && onInput(); });
   ta.addEventListener('keydown', e => {
-    if (e.ctrlKey || e.metaKey) { if (e.key === 'b') { e.preventDefault(); wrap(ta, '**'); } else if (e.key === 'i') { e.preventDefault(); wrap(ta, '*'); } else if (e.key === 'k') { e.preventDefault(); TB.find(b => b && b[0] === 'link')[2](ta); } }
-    else if (e.key === 'Tab') { e.preventDefault(); linePrefix(ta, e.shiftKey ? l => l.replace(/^( {1,2}|\t)/, '') : l => '  ' + l); }
-    else if (e.key === 'Enter') { const v = ta.value, s = ta.selectionStart, ls = v.lastIndexOf('\n', s - 1) + 1, m = v.slice(ls, s).match(/^(\s*)([-*+]|\d+\.)\s(\[[ x]\]\s)?(.*)$/); // continue lists
-      if (m && s === ta.selectionEnd) { e.preventDefault(); if (!m[4]) { ta.setRangeText('', ls, s, 'end'); } else { const n = /\d/.test(m[2]) ? (parseInt(m[2]) + 1) + '.' : m[2]; ta.setRangeText(`\n${m[1]}${n} ${m[3] ? '[ ] ' : ''}`, s, s, 'end'); } ta.dispatchEvent(new Event('input')); } }
+    if (e.key === 'Escape') { trap = false; return; }
+    if (e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey) { trap = true; return; }
+    if (!trap) { trap = true; return; } // Esc was pressed: let Tab move focus
+    e.preventDefault();
+    const v = ta.value, s = ta.selectionStart, en = ta.selectionEnd, multi = v.slice(s, en).includes('\n');
+    if (!e.shiftKey && !multi) { ta.setRangeText('\t', s, en, 'end'); }
+    else { const a = v.lastIndexOf('\n', s - 1) + 1; let b = v.indexOf('\n', en); if (b < 0) b = v.length;
+      const blk = v.slice(a, b).split('\n').map(l => e.shiftKey ? l.replace(/^(?:\t| {1,4})/, '') : '\t' + l).join('\n'); ta.setRangeText(blk, a, b, 'select'); }
+    ta.dispatchEvent(new Event('input'));
   });
-  host.addEventListener('click', e => { const b = e.target.closest('[data-tb]'); if (b) { e.preventDefault(); const def = TB.find(x => x && x[0] === b.dataset.tb); def && def[2](ta); } const v = e.target.closest('[data-vm]'); if (v) split.className = 'ed-split ' + v.dataset.vm; });
-  $('[data-dg]', host).addEventListener('change', e => { const k = e.target.value; if (k) insertAt(ta, '```mermaid\n' + DIAGRAMS[k] + '\n```'); e.target.value = ''; });
-  paint();
-  return { get: () => ta.value, set: v => { ta.value = v; paint(); }, focus: () => ta.focus(), refresh: paint };
-};
-
-/* ---------- diagram editor (whole page is one Mermaid diagram) ---------- */
-MD.diagram = (host, { value = '', onChange, mermaidTheme, readOnly } = {}) => {
-  host.innerHTML = `<div class="ed"><div class="ed-bar"><select data-dg aria-label="Start from a template" style="width:auto;padding:3px 8px">${diagramOpts().replace('Insert diagram…', 'Start from template…')}</select><span class="grow"></span><button type="button" class="btn ghost sm" data-svg>${icon('download')} SVG</button></div>
-    <div class="ed-split"><textarea class="ed-src" spellcheck="false" aria-label="Mermaid source" ${readOnly ? 'readonly' : ''}></textarea><div class="ed-prev md"><div class="mermaid-box"></div></div></div></div>`;
-  const ta = $('.ed-src', host), box = $('.mermaid-box', host); ta.value = value || DIAGRAMS.Flowchart; let t = null;
-  const paint = () => { MD.setDiagram(box, ta.value); return MD.mermaid(host, mermaidTheme); };
-  ta.addEventListener('input', () => { onChange && onChange(ta.value); clearTimeout(t); t = setTimeout(paint, 350); });
-  ta.addEventListener('keydown', e => { if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); } });
-  $('[data-dg]', host).addEventListener('change', e => { const k = e.target.value; if (k && (!ta.value.trim() || confirm('Replace the current diagram with this template?'))) { ta.value = DIAGRAMS[k]; ta.dispatchEvent(new Event('input')); } e.target.value = ''; });
-  $('[data-svg]', host).addEventListener('click', () => { const s = $('svg', box); if (s) OD.saveBlob(new Blob([new XMLSerializer().serializeToString(s)], { type: 'image/svg+xml' }), 'diagram.svg'); else OD.toast('Nothing to export yet', 'err'); });
-  paint(); if (onChange && !value) onChange(ta.value);
-  return { get: () => ta.value, set: v => { ta.value = v; paint(); }, refresh: paint };
-};
-
-/* ---------- block editor ---------- */
-const BT = [['text', 'Text'], ['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['bullets', 'Bulleted list'], ['numbers', 'Numbered list'], ['todo', 'To-do list'], ['quote', 'Quote'], ['callout', 'Callout'], ['code', 'Code'], ['diagram', 'Diagram'], ['table', 'Table'], ['divider', 'Divider']];
-const bid = () => Math.random().toString(36).slice(2, 9);
-MD.blocksToMarkdown = blocks => (blocks || []).map(b => {
-  const t = b.text || '', ls = t.split('\n');
-  switch (b.type) {
-    case 'h1': return '# ' + t; case 'h2': return '## ' + t; case 'h3': return '### ' + t;
-    case 'bullets': return ls.map(l => '- ' + l).join('\n'); case 'numbers': return ls.map((l, i) => `${i + 1}. ${l}`).join('\n');
-    case 'todo': return ls.map(l => (/^\[x\]\s/i.test(l) ? '- [x] ' + l.slice(4) : '- [ ] ' + l.replace(/^\[ \]\s/, ''))).join('\n');
-    case 'quote': return ls.map(l => '> ' + l).join('\n'); case 'callout': return '> [!NOTE]\n' + ls.map(l => '> ' + l).join('\n');
-    case 'code': return '```' + (/^[\w+#.-]{1,20}$/.test(b.lang || '') ? b.lang : '') + '\n' + t + '\n```'; case 'diagram': return '```mermaid\n' + t + '\n```'; case 'divider': return '---';
-    case 'table': { const rows = ls.map(l => l.split('|').map(c => c.trim())); if (!rows.length) return ''; const w = Math.max(...rows.map(r => r.length)); const pad = r => '| ' + Array.from({ length: w }, (_, i) => r[i] || '').join(' | ') + ' |'; return [pad(rows[0]), '| ' + Array(w).fill('---').join(' | ') + ' |', ...rows.slice(1).map(pad)].join('\n'); }
-    default: return t;
-  }
-}).join('\n\n');
-MD.blocks = (host, { blocks, onChange, mermaidTheme, readOnly } = {}) => {
-  let list = (blocks && blocks.length ? blocks : [{ id: bid(), type: 'text', text: '' }]).map(b => ({ id: b.id || bid(), type: b.type || 'text', text: b.text || '', ...(b.lang ? { lang: String(b.lang) } : {}) }));
-  const changed = () => onChange && onChange(list);
-  const body = b => {
-    if (b.type === 'divider') return '<hr style="border:0;border-top:2px solid var(--border);margin:12px 0">';
-    const ph = { bullets: 'One item per line', numbers: 'One item per line', todo: 'One task per line; start with [x] when done', code: 'code', diagram: 'Mermaid source, e.g. flowchart TD; A-->B', table: 'Cells separated by |, one row per line; first row is the header', callout: 'Callout text', quote: 'Quote', h1: 'Heading', h2: 'Heading', h3: 'Heading' }[b.type] || "Type something…";
-    return `<textarea class="${b.type}" rows="${Math.max(1, b.text.split('\n').length)}" placeholder="${esc(ph)}" aria-label="${esc(b.type)} block" ${readOnly ? 'readonly' : ''} data-t>${esc(b.text)}</textarea>${b.type === 'code' && b.lang && window.ITCHighlight ? `<div class="md code-prev" style="margin-top:6px">${codeBlock(b.text, b.lang)}</div>` : ''}${b.type === 'diagram' ? `<div class="md" style="margin-top:6px"><div class="mermaid-box" data-src="${esc(b.text)}"></div></div>` : ''}`;
-  };
-  const draw = (focusId) => {
-    host.innerHTML = `<div class="ed"><div class="blocks">${list.map((b, i) => `<div class="blk ${b.type === 'callout' ? 'callout-box' : ''}" data-i="${i}"><div class="handle">${readOnly ? '' : `<button type="button" data-m="up" aria-label="Move block up" title="Move up">${icon('up')}</button><button type="button" data-m="down" aria-label="Move block down" title="Move down">${icon('down')}</button>`}</div><div class="body">
-      ${readOnly ? '' : `<div class="gap" style="margin-bottom:2px"><select data-ty aria-label="Block type" style="width:auto;padding:1px 6px;font-size:.78rem">${BT.map(([k, l]) => `<option value="${k}" ${k === b.type ? 'selected' : ''}>${l}</option>`).join('')}</select>${b.type === 'code' ? `<select data-bl class="code-lang" aria-label="Code language">${(window.ITCHighlight ? window.ITCHighlight.languages : []).map(([k, l]) => `<option value="${esc(k)}" ${k === (b.lang || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}<button type="button" class="btn ghost sm" data-m="dup" title="Duplicate" aria-label="Duplicate block">${icon('copy')}</button><button type="button" class="btn ghost sm" data-m="del" title="Delete" aria-label="Delete block">${icon('trash')}</button><button type="button" class="btn ghost sm" data-m="add" title="Add a block below" aria-label="Add block below">${icon('plus')}</button></div>`}${body(b)}</div></div>`).join('')}</div>
-      ${readOnly ? '' : `<div class="blk-add"><span class="muted" style="align-self:center">Add:</span>${BT.map(([k, l]) => `<button type="button" class="btn sm" data-add="${k}">${l}</button>`).join('')}</div>`}</div>`;
-    $$('textarea[data-t]', host).forEach(ta => { const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 2, 600) + 'px'; }; ta.addEventListener('focus', fit); ta.addEventListener('input', fit); fit(); });
-    MD.mermaid(host, mermaidTheme);
-    if (focusId != null) { const t = $(`.blk[data-i="${focusId}"] textarea`, host); t && t.focus(); }
-  };
-  host.addEventListener('input', e => {
-    const ta = e.target.closest('textarea[data-t]'); if (!ta) return; const i = +ta.closest('.blk').dataset.i; list[i].text = ta.value; changed();
-    if (list[i].type === 'code' && list[i].lang) { const pv = $('.code-prev', ta.closest('.blk')); if (pv) pv.innerHTML = codeBlock(ta.value, list[i].lang); }
-    if (list[i].type === 'diagram') { clearTimeout(host._dt); host._dt = setTimeout(() => { const bx = $('.mermaid-box', ta.closest('.blk')); if (bx) { MD.setDiagram(bx, ta.value); MD.mermaid(ta.closest('.blk'), mermaidTheme); } }, 400); }
+  number();
+  return { number };
+}
+/* kind: markdown | html | bbcode */
+MD.editor = (host, { value = '', onChange, mermaidTheme, readOnly, kind = 'markdown' } = {}) => {
+  if (!TOOLBARS[kind]) kind = 'markdown';
+  const tb = TOOLBARS[kind];
+  host.replaceChildren();
+  host.insertAdjacentHTML('beforeend', `<div class="ed"><div class="ed-bar" role="toolbar" aria-label="${KIND_NAME[kind]} formatting">${bar(kind)}
+    <select data-cb aria-label="Insert a code block with syntax highlighting" style="width:auto;padding:3px 8px"><option value="">Code block…</option></select>
+    ${kind === 'markdown' ? `<select data-dg aria-label="Insert diagram" style="width:auto;padding:3px 8px">${diagramOpts()}</select>` : ''}<span class="grow"></span>
+    <button type="button" class="btn ghost sm" data-vm="only-edit">Write</button><button type="button" class="btn ghost sm" data-vm="">Split</button><button type="button" class="btn ghost sm" data-vm="only-view">Preview</button></div>
+    <div class="ed-split"><textarea class="ed-src" aria-label="${KIND_NAME[kind]} source" ${readOnly ? 'readonly' : ''}></textarea><div class="ed-prev md" aria-live="off"></div></div>
+    <p class="hint ed-hint">${KIND_NAME[kind]} · Tab inserts a tab, Shift+Tab removes one, Esc then Tab leaves the box.</p></div>`);
+  const ta = $('.ed-src', host), pv = $('.ed-prev', host), split = $('.ed-split', host); ta.value = value; let t = null;
+  const paint = () => MD.show(pv, ta.value, mermaidTheme, kind);
+  codeArea(ta, { onInput: () => { onChange && onChange(ta.value); clearTimeout(t); t = setTimeout(paint, 250); } });
+  const sel = $('[data-cb]', host);
+  MD.languages().then(all => {
+    const common = COMMON_LANGS.filter(k => all[k]), rest = Object.keys(all).filter(k => !common.includes(k)).sort((a, b) => String(all[a]).localeCompare(String(all[b])));
+    const og = (label, keys) => { const g = document.createElement('optgroup'); g.label = label; keys.forEach(k => { const o = document.createElement('option'); o.value = k; o.textContent = all[k]; g.appendChild(o); }); return g; };
+    sel.append(og('Common', common), og('All languages', rest));
   });
-  host.addEventListener('keydown', e => { const ta = e.target.closest('textarea[data-t]'); if (!ta || e.shiftKey || e.key !== 'Enter') return; const i = +ta.closest('.blk').dataset.i, b = list[i];
-    if (['text', 'h1', 'h2', 'h3', 'quote'].includes(b.type)) { e.preventDefault(); list.splice(i + 1, 0, { id: bid(), type: b.type.startsWith('h') ? 'text' : b.type === 'quote' ? 'quote' : 'text', text: '' }); changed(); draw(i + 1); } });
-  host.addEventListener('change', e => { const l = e.target.closest('[data-bl]'); if (l) { const i = +l.closest('.blk').dataset.i; list[i].lang = l.value; changed(); draw(i); return; } const s = e.target.closest('[data-ty]'); if (!s) return; const i = +s.closest('.blk').dataset.i; list[i].type = s.value; if (s.value === 'diagram' && !list[i].text.trim()) list[i].text = DIAGRAMS.Flowchart; changed(); draw(i); });
+  sel.addEventListener('change', e => { const k = e.target.value; e.target.selectedIndex = 0; if (k) insertAt(ta, CODE_FENCE[kind](k, 'code')); });
+  ta.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    if (kind === 'markdown') { if (e.key === 'b') { e.preventDefault(); wrap(ta, '**'); } else if (e.key === 'i') { e.preventDefault(); wrap(ta, '*'); } else if (e.key === 'k') { e.preventDefault(); tb.find(b => b && b[0] === 'link')[2](ta); } }
+    else if (e.key === 'b') { e.preventDefault(); tb[0][2](ta); } else if (e.key === 'i') { e.preventDefault(); tb[1][2](ta); }
+  });
+  if (kind === 'markdown') ta.addEventListener('keydown', e => { if (e.key !== 'Enter' || e.ctrlKey || e.metaKey) return; // continue lists
+    const v = ta.value, s = ta.selectionStart, ls = v.lastIndexOf('\n', s - 1) + 1, m = v.slice(ls, s).match(/^(\s*)([-*+]|\d+\.)\s(\[[ x]\]\s)?(.*)$/);
+    if (m && s === ta.selectionEnd) { e.preventDefault(); if (!m[4]) { ta.setRangeText('', ls, s, 'end'); } else { const n = /\d/.test(m[2]) ? (parseInt(m[2]) + 1) + '.' : m[2]; ta.setRangeText(`\n${m[1]}${n} ${m[3] ? '[ ] ' : ''}`, s, s, 'end'); } ta.dispatchEvent(new Event('input')); } });
   host.addEventListener('click', e => {
-    const add = e.target.closest('[data-add]'); if (add) { list.push({ id: bid(), type: add.dataset.add, text: add.dataset.add === 'diagram' ? DIAGRAMS.Flowchart : '' }); changed(); draw(list.length - 1); return; }
-    const m = e.target.closest('[data-m]'); if (!m) return; const i = +m.closest('.blk').dataset.i;
-    if (m.dataset.m === 'up' && i > 0) { [list[i - 1], list[i]] = [list[i], list[i - 1]]; changed(); draw(i - 1); }
-    else if (m.dataset.m === 'down' && i < list.length - 1) { [list[i + 1], list[i]] = [list[i], list[i + 1]]; changed(); draw(i + 1); }
-    else if (m.dataset.m === 'dup') { list.splice(i + 1, 0, { ...list[i], id: bid() }); changed(); draw(i + 1); }
-    else if (m.dataset.m === 'add') { list.splice(i + 1, 0, { id: bid(), type: 'text', text: '' }); changed(); draw(i + 1); }
-    else if (m.dataset.m === 'del') { list.splice(i, 1); if (!list.length) list.push({ id: bid(), type: 'text', text: '' }); changed(); draw(Math.max(0, i - 1)); }
+    const b = e.target.closest('[data-tb]'); if (b) { e.preventDefault(); const def = tb[+b.dataset.tb]; def && def[2](ta); }
+    const v = e.target.closest('[data-vm]'); if (v) split.className = 'ed-split ' + v.dataset.vm;
   });
-  draw();
-  return { get: () => list, markdown: () => MD.blocksToMarkdown(list), refresh: () => draw() };
+  const dg = $('[data-dg]', host); if (dg) dg.addEventListener('change', e => { const k = e.target.value; if (k) insertAt(ta, '```mermaid\n' + DIAGRAMS[k] + '\n```'); e.target.value = ''; });
+  paint();
+  return { get: () => ta.value, set: v => { ta.value = v; ta.dispatchEvent(new Event('input')); }, focus: () => ta.focus(), refresh: paint, kind };
 };
+MD.KINDS = KIND_NAME;
 })();

@@ -4,7 +4,7 @@
   const { esc } = ITC;
   ITC.addIcon('map-pin', '<path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>');
   const TILE = 256, MAXZ = 18;
-  const state = { devs: [], sel: null, trail: [], el: null, fitted: false, z: 2, c: { lat: 20, lon: 0 }, tiles: new Map() };
+  const state = { skew: 0, pop: false, sig: '', devs: [], sel: null, trail: [], el: null, fitted: false, z: 2, c: { lat: 20, lon: 0 }, tiles: new Map() };
   const TILE_URL = (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
   const clampLat = l => Math.max(-85.0511, Math.min(85.0511, l));
   // Web Mercator <-> world pixels at zoom z
@@ -16,12 +16,15 @@
   const origin = () => { const { w, h } = box(); return { x: wx(state.c.lon, state.z) - w / 2, y: wy(state.c.lat, state.z) - h / 2 }; };
   const toPx = (lat, lon) => { const o = origin(); return { x: wx(lon, state.z) - o.x, y: wy(lat, state.z) - o.y }; };
 
+  // "now" is the server's clock (this browser's may be minutes off), so a fix that just arrived never reads as old
+  const nowS = () => Date.now() / 1000 + state.skew;
   const ago = ts => {
     if (!ts) return 'never';
-    const s = Math.max(0, Date.now() / 1000 - ts);
+    const s = Math.max(0, nowS() - ts);
     return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : s < 86400 ? Math.floor(s / 3600) + ' h ago' : Math.floor(s / 86400) + ' d ago';
   };
-  const fresh = d => d.fix && Date.now() / 1000 - d.fix.ts < 600;
+  const fresh = d => d.fix && nowS() - d.fix.ts < 600;
+  const lastCheck = d => Math.max(d.last_seen || 0, d.fix ? d.fix.ts : 0) || null;
   const coord = f => `${f.lat.toFixed(5)}, ${f.lon.toFixed(5)}`;
 
   // Tiles: reused between redraws so panning does not flicker. They are plain <img> elements loaded straight from OpenStreetMap.
@@ -60,11 +63,22 @@
     return `<svg class="gps-map" width="${w}" height="${h}" role="group" aria-label="Device locations on a map">${line}${pins}</svg>`;
   }
 
+  // The card that opens beside a device when it is clicked: everything known about it at a glance
+  function popup() {
+    const d = state.devs.find(x => x.id === state.sel); if (!state.pop || !d || !d.fix) return '';
+    const { w, h } = box(), { x, y } = toPx(d.fix.lat, d.fix.lon); if (x < -40 || y < -40 || x > w + 40 || y > h + 40) return '';
+    const left = x > w - 290, top = y > h - 250, f = d.fix;
+    return `<div class="gps-pop" style="left:${Math.round(left ? x - 280 : x + 16)}px;top:${Math.round(top ? y - 230 : y - 20)}px" role="dialog" aria-label="${esc(d.name)} details">
+      <button type="button" class="gps-x" data-g="closepop" aria-label="Close">×</button>
+      <b>${esc(d.name)}</b> ${d.stolen ? '<span class="badge critical">Stolen</span>' : fresh(d) ? '<span class="badge ok">Live</span>' : '<span class="badge gray">Idle</span>'}
+      ${f.place ? `<div class="gps-place">${esc(f.place)}</div>` : ''}
+      <dl class="gps-kv"><dt>Position</dt><dd>${coord(f)}</dd><dt>Accuracy</dt><dd>${f.acc ? '±' + Math.round(f.acc) + ' m' : 'unknown'}</dd><dt>Last check-in</dt><dd>${ago(lastCheck(d))}</dd><dt>Device</dt><dd>${esc(d.os_family)} · ${esc(d.address || '')}</dd></dl></div>`;
+  }
   function drawMap() {
     const m = state.el && state.el.querySelector('[data-map]'); if (!m) return;
     let layer = m.querySelector('.gps-tiles');
     if (!layer) { m.innerHTML = '<div class="gps-tiles"></div><div class="gps-over"></div><a class="gps-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>'; layer = m.querySelector('.gps-tiles'); }
-    paintTiles(layer); m.querySelector('.gps-over').innerHTML = pinsSvg();
+    paintTiles(layer); m.querySelector('.gps-over').innerHTML = pinsSvg() + popup();
   }
 
   function panel() {
@@ -73,11 +87,12 @@
     const f = d.fix;
     return `<h3 style="margin:0 0 6px">${esc(d.name)} ${d.stolen ? '<span class="badge critical">Stolen</span>' : ''}</h3>
       <p class="muted" style="margin:0 0 8px">${esc(d.address)} · ${esc(d.os_family)}</p>
-      ${f ? `<dl class="gps-kv"><dt>Position</dt><dd>${coord(f)}</dd><dt>Accuracy</dt><dd>${f.acc ? '±' + Math.round(f.acc) + ' m' : 'unknown'}</dd><dt>Source</dt><dd>${esc(f.source)}</dd><dt>Updated</dt><dd>${ago(f.ts)}</dd></dl>` : '<p class="muted">No location yet.</p>'}
+      ${f ? `<dl class="gps-kv"><dt>Place</dt><dd>${f.place ? esc(f.place) : 'unknown'}</dd><dt>Position</dt><dd>${coord(f)}</dd><dt>Accuracy</dt><dd>${f.acc ? '±' + Math.round(f.acc) + ' m' : 'unknown'}</dd><dt>Source</dt><dd>${esc(f.source)}</dd><dt>Last fix</dt><dd>${ago(f.ts)}</dd><dt>Last check-in</dt><dd>${ago(lastCheck(d))}</dd></dl>` : '<p class="muted">No location yet.</p>'}
       ${d.stolen ? `<p class="gps-alert" role="status">Marked stolen ${ago(d.stolen_at)}. The device locks itself each time it reports.${d.message ? ' Message: ' + esc(d.message) : ''}</p>` : ''}
       <div class="gps-actions">
         <button class="btn sm" data-g="setup">Connect / install reporter</button>
         <button class="btn sm" data-g="set">Set location</button>
+        ${d.has_token && ITC.can('admin') && d.os_family !== 'android' && d.os_family !== 'ios' ? '<button class="btn sm" data-g="remove">Remove reporter</button>' : ''}
         ${!ITC.can('technician') ? '' : d.stolen ? '<button class="btn sm primary" data-g="recover">Mark recovered</button>' : '<button class="btn sm danger" data-g="stolen">Mark stolen…</button>'}
       </div>`;
   }
@@ -86,12 +101,16 @@
     const el = state.el; if (!el || !el.isConnected) return;
     drawMap();
     el.querySelector('[data-side]').innerHTML = panel();
-    const rows = state.devs.map(d => `<tr data-row="${d.id}" class="${d.id === state.sel ? 'sel' : ''}" tabindex="0"><td>${esc(d.name)}</td><td>${d.stolen ? '<span class="badge critical">Stolen</span>' : d.fix ? (fresh(d) ? '<span class="badge ok">Live</span>' : '<span class="badge gray">Idle</span>') : '<span class="badge gray">No fix</span>'}</td><td class="muted">${d.fix ? ago(d.fix.ts) : '—'}</td></tr>`).join('');
-    el.querySelector('[data-list]').innerHTML = rows ? `<table class="tbl"><thead><tr><th>Device</th><th>State</th><th>Last fix</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted" style="padding:var(--pad)">No devices yet.</p>';
+    const rows = state.devs.map(d => `<tr data-row="${d.id}" class="${d.id === state.sel ? 'sel' : ''}" tabindex="0"><td>${esc(d.name)}${d.fix && d.fix.place ? `<div class="muted" style="font-size:.78rem">${esc(d.fix.place)}</div>` : ''}</td><td>${d.stolen ? '<span class="badge critical">Stolen</span>' : d.fix ? (fresh(d) ? '<span class="badge ok">Live</span>' : '<span class="badge gray">Idle</span>') : '<span class="badge gray">No fix</span>'}</td><td class="muted">${lastCheck(d) ? ago(lastCheck(d)) : '—'}</td></tr>`).join('');
+    el.querySelector('[data-list]').innerHTML = rows ? `<table class="tbl"><thead><tr><th>Device</th><th>State</th><th>Last check-in</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted" style="padding:var(--pad)">No devices yet.</p>';
   }
 
   async function load() {
     const r = await ITC.api('/x/gps/devices');
+    state.skew = r.now - Date.now() / 1000;
+    const sig = JSON.stringify(r.devices);
+    if (sig === state.sig && state.fitted) return; // nothing changed: leave the page exactly as it is
+    state.sig = sig;
     state.devs = r.devices;
     if (state.sel && !state.devs.some(d => d.id === state.sel)) state.sel = null;
     if (!state.fitted) { fit(); state.fitted = true; }
@@ -121,18 +140,17 @@
     draw();
   }
   function select(id) {
-    state.sel = id; const d = state.devs.find(x => x.id === id);
+    state.sel = id; state.pop = true; const d = state.devs.find(x => x.id === id);
     if (d && d.fix) { const { w, h } = box(), p = toPx(d.fix.lat, d.fix.lon); if (p.x < 30 || p.y < 30 || p.x > w - 30 || p.y > h - 30) state.c = { lat: d.fix.lat, lon: d.fix.lon }; }
     loadTrail();
   }
 
-  const siteOrigin = location.origin;
-  const codeBox = t => `<div class="cb"><button type="button" class="cb-copy" data-copy-code aria-label="Copy to clipboard">Copy</button><pre><code>${esc(t)}</code></pre></div>`;
+    const codeBox = t => `<div class="cb"><button type="button" class="cb-copy" data-copy-code aria-label="Copy to clipboard">Copy</button><pre><code>${esc(t)}</code></pre></div>`;
   async function setup(d) {
     const mobile = d.os_family === 'android' || d.os_family === 'ios';
     let urls = [];
     try { urls = (await ITC.api('/enroll/urls')).urls || []; } catch (e) { /* not an administrator: fall back to this page's address */ }
-    const guess = urls[0] || location.origin;
+    const guess = urls[0] || (await ITC.base());
     const m = ITC.modal({
       title: 'Connect ' + d.name, wide: true, ok: 'Generate', cancel: 'Close',
       body: `<p class="muted">${mobile ? 'Phones and tablets only allow background location from an installed app or your MDM, so this shares location while the tracking page is open.' : 'This installs a small background reporter on the device. It reads the device’s own location service, turns that service on, keeps reporting even when nobody is signed in to ITCenteral, and locks the device when it is marked stolen.'}</p>
@@ -151,7 +169,7 @@
             <p class="muted">The token sits after the “#”, so it is not sent to a web server in the address. Location needs HTTPS (or localhost).</p>`
           : `${r.pushed ? `<p class="gps-ok" role="status">Installed on the device. ${esc(r.output)}</p>` : r.output ? `<p class="gps-alert" role="status">${esc(r.output)}</p>` : ''}
             <p><strong>${win ? 'Run in an elevated PowerShell on the device' : 'Run on the device'}</strong></p>${codeBox(r.command)}
-            <p class="muted">This downloads the installer from your server (the token is sent in a header, not the address) and sets up the reporter and the location service.</p>`}
+            <p class="muted">The code in this command works once and expires in ${r.code_minutes} minutes. It downloads the installer from your server, stops and removes any earlier copy of the reporter (so only one ever runs), then sets up the reporter and the location service. To remove it later use <b>Remove reporter</b>, or run:</p>${codeBox(r.remove_command)}`}
           <p><strong>Report from your own script or MDM</strong></p>
           ${codeBox(win ? `Invoke-RestMethod -Method Post -Uri '${server}/api/pub/gps/report' -Headers @{ 'X-Device-Token' = '${r.token}' } -ContentType 'application/json' -Body '{"lat":51.5072,"lon":-0.1276}'`
             : `curl -fsS -X POST '${server}/api/pub/gps/report' -H 'X-Device-Token: ${r.token}' -H 'Content-Type: application/json' -d '{"lat":51.5072,"lon":-0.1276}'`)}
@@ -203,6 +221,8 @@
         if (!b) return;
         const d = state.devs.find(x => x.id === state.sel), a = b.dataset.g;
         try {
+          if (a === 'closepop') { state.pop = false; draw(); return; }
+          if (a === 'remove') { ITC.confirm(`Stop and remove the location reporter on ${d.name}? It will no longer report.`, async () => { const r = await ITC.api(`/x/gps/devices/${d.id}/reporter/remove`, { method: 'POST', body: {} }); ITC.toast(r.pushed ? 'Reporter removed' : (r.output || 'Reporter forgotten; run the remove command on the device'), r.pushed ? 'ok' : 'err'); state.sig = ''; await load(); }, { ok: 'Remove' }); return; }
           if (a === 'in') zoom(1); else if (a === 'out') zoom(-1); else if (a === 'fit') { fit(); draw(); }
           else if (d && a === 'setup') await setup(d);
           else if (d && a === 'set') setLocation(d);
@@ -217,7 +237,7 @@
         const r = mapBox.getBoundingClientRect(); zoom(e.deltaY < 0 ? 1 : -1, e.clientX - r.left, e.clientY - r.top);
       }, { passive: false });
       let drag = null;
-      mapBox.addEventListener('pointerdown', e => { if (!e.target.closest('[data-pin],a')) { drag = { x: e.clientX, y: e.clientY, o: origin() }; mapBox.setPointerCapture(e.pointerId); } });
+      mapBox.addEventListener('pointerdown', e => { if (!e.target.closest('[data-pin],a,.gps-pop')) { drag = { x: e.clientX, y: e.clientY, o: origin() }; mapBox.setPointerCapture(e.pointerId); } });
       const end = () => { drag = null; };
       mapBox.addEventListener('pointerup', end); mapBox.addEventListener('pointercancel', end);
       mapBox.addEventListener('pointermove', e => {

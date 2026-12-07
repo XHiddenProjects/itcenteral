@@ -40,7 +40,7 @@ By default the server binds to `127.0.0.1`. Set `ITCENTERAL_HOST=0.0.0.0` only b
 
 ## What is in the box
 
-Dashboard and visualisers, devices and network map, vulnerabilities, compliance and MDM (Windows, Linux, macOS, Android, iOS), helpdesk, deployment (from a URL **or an uploaded installer file**), Active Directory, jobs, a documentation builder (Markdown, blocks, Mermaid, password-protected spaces, optional public publishing at `/docs/<space>`), MFA and API keys, and plugins with hooks, themes, routes and a built-in GPS & anti-theft map ([docs/PLUGINS.md](docs/PLUGINS.md)). Pages use clean URLs such as `/devices/12`; the customer portal is at `/portal`. Host, port and TLS are configurable in **Settings → Server**.
+Dashboard and visualisers, devices and network map, vulnerabilities, compliance and MDM (Windows, Linux, macOS, Android, iOS), helpdesk, deployment (from a URL **or an uploaded installer file**), Active Directory, jobs, a documentation builder (Markdown, HTML and BBCode editors with Prism syntax highlighting, Mermaid, password-protected spaces, optional public publishing at `/docs/<space>`), custom roles and privileges, automated and manual workflows, 23 interface languages (auto-detected; see `docs/LANGUAGES.md`), MFA and API keys, and plugins with hooks, themes, routes and a built-in GPS & anti-theft map ([docs/PLUGINS.md](docs/PLUGINS.md)). Pages use clean URLs such as `/devices/12`; the customer portal is at `/portal`. Host, port and TLS are configurable in **Settings → Server**.
 
 ## Preparing targets
 
@@ -66,6 +66,8 @@ SSH host keys are pinned on first connect; a changed key is refused until an adm
 
 ## Honest limits
 
+* **Languages:** 23 packs ship and they cover navigation and common controls, not every sentence; untranslated text stays English. Packs can be added as files (`docs/LANGUAGES.md`).
+* **Firewall:** installers open TCP 8787 only on the default port; if you change the port, open it yourself. Active Directory account creation and password changes need LDAPS.
 * **Vulnerability matching** against package databases covers the Linux distros listed above. Windows and macOS rely on pending-update detection, EOL data and configuration checks, not per-application CVE matching. The bundled EOL table needs periodic updates.
 * **MDM** here is agentless baseline management over SSH/WinRM. It is not Apple/Windows MDM protocol enrolment (APNs push, DEP/ABM, configuration-profile delivery, remote wipe).
 * The TLS certificate checker only negotiates TLS 1.2 or newer. A server that offers nothing newer than TLS 1.1 shows up as a failed handshake ("may only support TLS older than 1.2") rather than a certificate report, which is itself a finding.

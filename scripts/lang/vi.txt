@@ -1,0 +1,126 @@
+Bảng điều khiển
+Thiết bị
+Lỗ hổng bảo mật
+Tuân thủ & MDM
+Bộ phận hỗ trợ
+Triển khai
+Tài liệu
+Mạng
+Active Directory
+Tác vụ & công việc
+Quy trình
+Cài đặt
+Tài khoản của tôi
+Đăng xuất
+Vận hành
+Dịch vụ
+Hạ tầng
+Quản trị
+Tìm kiếm…
+Trực tiếp
+Chuyển đến nội dung
+Lưu
+Hủy
+Đóng
+Xóa
+Sửa
+Thêm thiết bị
+Nhập CSV
+Xuất
+Kết nối điện thoại
+Quét ngay
+Quét mục đã chọn
+Kiểm tra kết nối
+Tổng quan
+Phần mềm
+Cập nhật
+Gỡ cài đặt
+Quản lý
+Hoạt động
+Tên
+Trạng thái
+Thẻ
+Lần quét gần nhất
+Lần cuối thấy
+Hệ điều hành
+Thiết bị
+Vai trò
+Người dùng
+Vai trò
+Mật khẩu hiện tại
+Mật khẩu mới
+Đổi mật khẩu
+Giao diện
+Chủ đề
+Sáng
+Tối
+Theo hệ thống
+Ngôn ngữ
+Tự động phát hiện
+Nghiêm trọng
+Cao
+Trung bình
+Thấp
+Mở
+Đã giải quyết
+Đang xử lý
+Đang chờ
+Đã đóng
+Đang hoạt động
+Tất cả
+Mức độ
+Phát hiện
+Xuất CSV
+Phiếu mới
+Phiếu hỗ trợ
+Cơ sở tri thức
+Ưu tiên
+Người phụ trách
+Cập nhật
+Gói
+Lượt triển khai
+Gói mới
+Thông tin xác thực
+Máy chủ
+Tiện ích
+Bản cập nhật
+Nhật ký
+Nhật ký kiểm toán
+Webhook
+Đã bật
+bật
+tắt
+trực tuyến
+ngoại tuyến
+Chạy
+Phê duyệt
+Từ chối
+Tạm dừng
+Tiếp tục
+Lần chạy gần đây
+Hoạt động gần đây
+Thiết bị theo nền tảng
+Thiết bị trực tuyến
+Phát hiện đang mở
+Thiết bị rủi ro cao nhất
+Điểm tuân thủ
+Bảo mật
+Kiểm kê
+Phần cứng
+Lưu trữ
+Bộ nhớ
+Tên máy chủ
+Mô tả
+Tìm kiếm
+Thêm người dùng
+Vai trò mới
+Quy trình mới
+Không có phiếu
+Chưa có gì ở đây
+Đăng nhập
+Tên người dùng
+Mật khẩu
+Xác minh
+Quay lại thiết bị
+Đặc quyền
+Giao diện & ngôn ngữ

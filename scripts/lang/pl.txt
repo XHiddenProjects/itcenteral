@@ -1,0 +1,126 @@
+Pulpit
+Urządzenia
+Podatności
+Zgodność i MDM
+Pomoc techniczna
+Wdrażanie
+Dokumentacja
+Sieć
+Active Directory
+Zadania i procesy
+Przepływy pracy
+Ustawienia
+Moje konto
+Wyloguj
+Operacje
+Usługa
+Infrastruktura
+Administracja
+Szukaj…
+Na żywo
+Przejdź do treści
+Zapisz
+Anuluj
+Zamknij
+Usuń
+Edytuj
+Dodaj urządzenie
+Importuj CSV
+Eksportuj
+Połącz telefon
+Skanuj teraz
+Skanuj zaznaczone
+Testuj połączenie
+Przegląd
+Oprogramowanie
+Aktualizuj
+Odinstaluj
+Zarządzaj
+Aktywność
+Nazwa
+Stan
+Tagi
+Ostatnie skanowanie
+Ostatnio widziano
+System operacyjny
+Urządzenie
+Rola
+Użytkownicy
+Role
+Obecne hasło
+Nowe hasło
+Zmień hasło
+Wygląd
+Motyw
+Jasny
+Ciemny
+Zgodnie z systemem
+Język
+Wykryj automatycznie
+Krytyczna
+Wysoka
+Średnia
+Niska
+Otwarte
+Rozwiązane
+W toku
+Oczekuje
+Zamknięte
+Aktywne
+Wszystkie
+Waga
+Ustalenie
+Eksportuj CSV
+Nowe zgłoszenie
+Zgłoszenia
+Baza wiedzy
+Priorytet
+Przypisano do
+Zaktualizowano
+Pakiety
+Wdrożenia
+Nowy pakiet
+Poświadczenia
+Serwer
+Wtyczki
+Aktualizacje
+Dzienniki
+Dziennik audytu
+Webhooki
+Włączone
+wł.
+wył.
+online
+offline
+Uruchom
+Zatwierdź
+Odrzuć
+Wstrzymaj
+Wznów
+Ostatnie uruchomienia
+Ostatnia aktywność
+Flota według platformy
+Urządzenia online
+Otwarte ustalenia
+Urządzenia o najwyższym ryzyku
+Wynik zgodności
+Bezpieczeństwo
+Inwentarz
+Sprzęt
+Pamięć masowa
+Pamięć
+Nazwa hosta
+Opis
+Szukaj
+Dodaj użytkownika
+Nowa rola
+Nowy przepływ pracy
+Brak zgłoszeń
+Na razie pusto
+Zaloguj się
+Nazwa użytkownika
+Hasło
+Zweryfikuj
+Wróć do urządzeń
+Uprawnienia
+Wygląd i język

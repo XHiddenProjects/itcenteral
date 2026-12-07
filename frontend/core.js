@@ -57,7 +57,8 @@ OD.fmt = {
 OD.badge = (txt, cls) => `<span class="badge ${esc(cls || String(txt).toLowerCase().replace(/\s+/g, '_'))}">${esc(txt)}</span>`;
 OD.osLabel = f => ({ windows: 'Windows', linux: 'Linux', macos: 'macOS', android: 'Android', ios: 'iOS' }[f] || f);
 const RANK = { viewer: 1, technician: 2, admin: 3 };
-OD.can = role => (RANK[OD.me?.role] || 0) >= RANK[role];
+OD.can = role => (OD.me?.level || RANK[OD.me?.role] || 0) >= RANK[role];  // coarse show/hide; the server decides each request
+OD.has = priv => !!OD.me && (OD.me.privs || []).includes(priv);
 
 /* ---------- API ---------- */
 let token = null;
@@ -90,6 +91,10 @@ OD.api = async (path, { method = 'GET', body, headers: extra } = {}) => {
   if (!r.ok) { const { msg, fields } = parseErr(data, r.status); const e = new Error(msg); e.status = r.status; e.fields = fields; throw e; }
   return data;
 };
+/* the one address links and commands should use (set under Settings, Server; otherwise this server's own IP and port) */
+let baseP = null;
+OD.base = () => baseP || (baseP = OD.api('/server/base').then(r => r.base).catch(() => { baseP = null; return location.origin; }));
+OD.resetBase = () => { baseP = null; };
 OD.download = async (path, name) => {
   const r = await fetch('/api' + path, { headers: { Authorization: 'Bearer ' + token } });
   if (!r.ok) return OD.toast('Download failed', 'err');
@@ -111,7 +116,17 @@ OD.upload = (file, onProgress, path = '/packages/upload') => new Promise((resolv
   x.onload = () => { let d = null; try { d = JSON.parse(x.responseText); } catch (e) { /* not json */ } if (x.status >= 200 && x.status < 300) resolve(d); else reject(new Error(x.status === 413 ? 'The file is larger than the server allows' : parseErr(d, x.status).msg)); };
   x.send(file);
 });
-OD.copy = async text => { try { await navigator.clipboard.writeText(text); OD.toast('Copied', 'ok'); } catch (e) { OD.toast('Copy failed — select the text and copy it manually', 'err'); } };
+/* copy to clipboard: async API on secure pages, execCommand fallback on plain http (LAN installs), never throws */
+OD.copyRaw = async text => {
+  text = String(text == null ? '' : text);
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) { /* fall through */ }
+  const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  const prev = document.activeElement; document.body.appendChild(t); t.select(); t.setSelectionRange(0, text.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  t.remove(); try { prev && prev.focus && prev.focus(); } catch (e) { /* ignore */ }
+  return ok;
+};
+OD.copy = async (text, msg) => { const ok = await OD.copyRaw(text); OD.toast(ok ? (msg || 'Copied') : 'Copy failed — select the text and copy it manually', ok ? 'ok' : 'err'); return ok; };
 
 /* ---------- toast / modal ---------- */
 OD.toast = (msg, kind = '') => {
@@ -147,10 +162,10 @@ OD.modal = ({ title, body, wide, ok = 'Save', cancel = 'Cancel', onOk, footer = 
   if (okb) okb.addEventListener('click', async () => {
     if (validate && !OD.validate(ov)) { OD.toast('Please fix the highlighted fields', 'err'); return; }
     okb.disabled = true;
-    const old = okb.innerHTML; okb.innerHTML = '<span class="spin"></span>';
+    const old = Array.from(okb.childNodes); const sp = document.createElement('span'); sp.className = 'spin'; okb.replaceChildren(sp);
     try { const r = await onOk(ov, close); if (r !== false) close(); }
     catch (e) { if (e.fields && OD.showFieldErrors(ov, e.fields)) OD.toast(e.message, 'err'); else OD.toast(e.message || String(e), 'err'); }
-    finally { okb.disabled = false; okb.innerHTML = old; }
+    finally { okb.disabled = false; okb.replaceChildren(...old); }
   });
   host.appendChild(ov);
   const first = $('input:not([type=hidden]),select,textarea', ov) || $('[data-ok]', ov); if (first) first.focus();
@@ -438,7 +453,7 @@ OD.themeFamilies = () => { const seen = new Map(); OD.themes.forEach(x => { if (
 /* ---------- plugin API (window.ITC) ---------- */
 window.ITC = Object.freeze({
   version: 1,
-  hooks: OD.hooks, api: (p, o) => OD.api(p, o), toast: OD.toast, esc, icon: OD.icon, addIcon: OD.addIcon,
+  hooks: OD.hooks, api: (p, o) => OD.api(p, o), base: () => OD.base(), toast: OD.toast, esc, icon: OD.icon, addIcon: OD.addIcon,
   modal: OD.modal, confirm: OD.confirm, field: OD.field, table: OD.table, card: OD.card, badge: OD.badge, can: OD.can,
   me: () => ({ username: OD.me?.username, role: OD.me?.role }),
   validators: OD.validators,

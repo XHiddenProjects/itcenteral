@@ -1,0 +1,126 @@
+Přehled
+Zařízení
+Zranitelnosti
+Soulad a MDM
+Podpora
+Nasazení
+Dokumentace
+Síť
+Active Directory
+Úlohy a plány
+Pracovní postupy
+Nastavení
+Můj účet
+Odhlásit se
+Provoz
+Služba
+Infrastruktura
+Správa
+Hledat…
+Živě
+Přeskočit na obsah
+Uložit
+Zrušit
+Zavřít
+Smazat
+Upravit
+Přidat zařízení
+Importovat CSV
+Exportovat
+Připojit telefon
+Skenovat nyní
+Skenovat vybrané
+Otestovat připojení
+Přehled
+Software
+Aktualizovat
+Odinstalovat
+Spravovat
+Aktivita
+Název
+Stav
+Štítky
+Poslední sken
+Naposledy viděno
+Operační systém
+Zařízení
+Role
+Uživatelé
+Role
+Současné heslo
+Nové heslo
+Změnit heslo
+Vzhled
+Motiv
+Světlý
+Tmavý
+Podle systému
+Jazyk
+Rozpoznat automaticky
+Kritická
+Vysoká
+Střední
+Nízká
+Otevřeno
+Vyřešeno
+Řeší se
+Čeká se
+Uzavřeno
+Aktivní
+Vše
+Závažnost
+Nález
+Exportovat CSV
+Nový tiket
+Tikety
+Znalostní báze
+Priorita
+Řešitel
+Aktualizováno
+Balíčky
+Nasazení
+Nový balíček
+Přihlašovací údaje
+Server
+Doplňky
+Aktualizace
+Protokoly
+Auditní protokol
+Webhooky
+Povoleno
+zap.
+vyp.
+online
+offline
+Spustit
+Schválit
+Zamítnout
+Pozastavit
+Pokračovat
+Poslední spuštění
+Poslední aktivita
+Flotila podle platformy
+Zařízení online
+Otevřené nálezy
+Nejrizikovější zařízení
+Skóre souladu
+Zabezpečení
+Inventář
+Hardware
+Úložiště
+Paměť
+Název hostitele
+Popis
+Hledat
+Přidat uživatele
+Nová role
+Nový pracovní postup
+Žádné tikety
+Zatím nic
+Přihlásit se
+Uživatelské jméno
+Heslo
+Ověřit
+Zpět na zařízení
+Oprávnění
+Vzhled a jazyk

@@ -1,0 +1,126 @@
+Pannello
+Dispositivi
+Vulnerabilità
+Conformità e MDM
+Assistenza
+Distribuzione
+Documentazione
+Rete
+Active Directory
+Attività e processi
+Flussi di lavoro
+Impostazioni
+Il mio account
+Esci
+Operazioni
+Servizio
+Infrastruttura
+Amministrazione
+Cerca…
+Live
+Vai al contenuto
+Salva
+Annulla
+Chiudi
+Elimina
+Modifica
+Aggiungi dispositivo
+Importa CSV
+Esporta
+Collega un telefono
+Scansiona ora
+Scansiona selezionati
+Prova connessione
+Panoramica
+Software
+Aggiorna
+Disinstalla
+Gestisci
+Attività
+Nome
+Stato
+Tag
+Ultima scansione
+Ultimo accesso
+Sistema operativo
+Dispositivo
+Ruolo
+Utenti
+Ruoli
+Password attuale
+Nuova password
+Cambia password
+Aspetto
+Tema
+Chiaro
+Scuro
+Come il sistema
+Lingua
+Rilevamento automatico
+Critica
+Alta
+Media
+Bassa
+Aperto
+Risolto
+In corso
+In attesa
+Chiuso
+Attivo
+Tutti
+Gravità
+Rilevamento
+Esporta CSV
+Nuovo ticket
+Ticket
+Knowledge base
+Priorità
+Assegnatario
+Aggiornato
+Pacchetti
+Distribuzioni
+Nuovo pacchetto
+Credenziali
+Server
+Plugin
+Aggiornamenti
+Log
+Registro di audit
+Webhook
+Abilitato
+sì
+no
+online
+offline
+Esegui
+Approva
+Rifiuta
+Sospendi
+Riprendi
+Esecuzioni recenti
+Attività recente
+Flotta per piattaforma
+Dispositivi online
+Rilevamenti aperti
+Dispositivi a più alto rischio
+Punteggio di conformità
+Sicurezza
+Inventario
+Hardware
+Archiviazione
+Memoria
+Nome host
+Descrizione
+Cerca
+Aggiungi utente
+Nuovo ruolo
+Nuovo flusso di lavoro
+Nessun ticket
+Ancora niente
+Accedi
+Nome utente
+Password
+Verifica
+Torna ai dispositivi
+Privilegi
+Aspetto e lingua

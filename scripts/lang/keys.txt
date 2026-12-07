@@ -1,0 +1,126 @@
+Dashboard
+Devices
+Vulnerabilities
+Compliance & MDM
+Helpdesk
+Deployment
+Documentation
+Network
+Active Directory
+Jobs & tasks
+Workflows
+Settings
+My account
+Sign out
+Operations
+Service
+Infrastructure
+Admin
+Search…
+Live
+Skip to content
+Save
+Cancel
+Close
+Delete
+Edit
+Add device
+Import CSV
+Export
+Connect a phone
+Scan now
+Scan selected
+Test connection
+Overview
+Software
+Update
+Uninstall
+Manage
+Activity
+Name
+Status
+Tags
+Last scan
+Last seen
+Operating system
+Device
+Role
+Users
+Roles
+Current password
+New password
+Change password
+Appearance
+Theme
+Light
+Dark
+Match system
+Language
+Auto-detect
+Critical
+High
+Medium
+Low
+Open
+Resolved
+In progress
+Waiting
+Closed
+Active
+All
+Severity
+Finding
+Export CSV
+New ticket
+Tickets
+Knowledge base
+Priority
+Assignee
+Updated
+Packages
+Deployments
+New package
+Credentials
+Server
+Plugins
+Updates
+Logs
+Audit log
+Webhooks
+Enabled
+on
+off
+online
+offline
+Run
+Approve
+Reject
+Pause
+Resume
+Recent runs
+Recent activity
+Fleet by platform
+Devices online
+Open findings
+Highest-risk devices
+Compliance score
+Security
+Inventory
+Hardware
+Storage
+Memory
+Hostname
+Description
+Search
+Add user
+New role
+New workflow
+No tickets
+Nothing here yet
+Sign in
+Username
+Password
+Verify
+Back to devices
+Privileges
+Appearance and language

@@ -2,7 +2,7 @@
 
 A plugin is a folder with a `plugin.json`. It can add **themes**, **styles**, **UI scripts** (new pages, reactions to live events, custom form validators) and, if an administrator allows it, **server-side Python hooks**.
 
-Manage plugins in **Settings → Plugins**. Examples live in the repository's `plugins/` folder: `theme-ocean`, `hello-page` and `python-audit-log`.
+Manage plugins in **Settings → Plugins**. Examples live in the repository's `plugins/` folder: `theme-swapper`, `gps`, `hello-page` and `python-audit-log`.
 
 ## Where plugins live
 
@@ -35,7 +35,7 @@ The folder name must equal the plugin `id` (2-41 characters: lowercase letters, 
 
 ## Themes
 
-A theme is a CSS file that overrides the design tokens. Start from `plugins/theme-ocean/ocean.css`. Set at least `color-scheme`, the surfaces (`--bg`, `--panel`, `--text`, `--muted`), `--border` / `--border-strong`, `--brand`, and the status colours (`--ok --med --high --crit --low`). Keep text at WCAG AA contrast or better; `python scripts/check_contrast.py` checks the built-in themes and is a good model for checking yours.
+A theme is a CSS file that overrides the design tokens. Start from `plugins/theme-swapper/themes.css`. Set at least `color-scheme`, the surfaces (`--bg`, `--panel`, `--text`, `--muted`), `--border` / `--border-strong`, `--brand`, and the status colours (`--ok --med --high --crit --low`). Keep text at WCAG AA contrast or better; `python scripts/check_contrast.py` checks the built-in themes and is a good model for checking yours.
 
 ## Browser API: `window.ITC`
 

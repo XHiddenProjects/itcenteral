@@ -280,6 +280,8 @@ def start_scheduler() -> None:
                 _pool.submit(_monitor_tick)
                 from . import live
                 _pool.submit(live.tick)
+                from . import workflows
+                _pool.submit(workflows.tick)
                 snapshot_metrics()
             except Exception:  # noqa: BLE001 - scheduler must never die
                 logger.exception("scheduler iteration failed")

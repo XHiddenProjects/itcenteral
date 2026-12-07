@@ -1,0 +1,126 @@
+Panel
+Dispositivos
+Vulnerabilidades
+Cumplimiento y MDM
+Soporte técnico
+Despliegue
+Documentación
+Red
+Active Directory
+Tareas y trabajos
+Flujos de trabajo
+Configuración
+Mi cuenta
+Cerrar sesión
+Operaciones
+Servicio
+Infraestructura
+Administración
+Buscar…
+En vivo
+Saltar al contenido
+Guardar
+Cancelar
+Cerrar
+Eliminar
+Editar
+Añadir dispositivo
+Importar CSV
+Exportar
+Conectar un teléfono
+Escanear ahora
+Escanear seleccionados
+Probar conexión
+Resumen
+Software
+Actualizar
+Desinstalar
+Gestionar
+Actividad
+Nombre
+Estado
+Etiquetas
+Último escaneo
+Visto por última vez
+Sistema operativo
+Dispositivo
+Rol
+Usuarios
+Roles
+Contraseña actual
+Nueva contraseña
+Cambiar contraseña
+Apariencia
+Tema
+Claro
+Oscuro
+Seguir el sistema
+Idioma
+Detectar automáticamente
+Crítica
+Alta
+Media
+Baja
+Abierto
+Resuelto
+En curso
+En espera
+Cerrado
+Activo
+Todos
+Gravedad
+Hallazgo
+Exportar CSV
+Nuevo ticket
+Tickets
+Base de conocimiento
+Prioridad
+Asignado a
+Actualizado
+Paquetes
+Despliegues
+Nuevo paquete
+Credenciales
+Servidor
+Complementos
+Actualizaciones
+Registros
+Registro de auditoría
+Webhooks
+Activado
+sí
+no
+en línea
+sin conexión
+Ejecutar
+Aprobar
+Rechazar
+Pausar
+Reanudar
+Ejecuciones recientes
+Actividad reciente
+Flota por plataforma
+Dispositivos en línea
+Hallazgos abiertos
+Dispositivos de mayor riesgo
+Puntuación de cumplimiento
+Seguridad
+Inventario
+Hardware
+Almacenamiento
+Memoria
+Nombre de host
+Descripción
+Buscar
+Añadir usuario
+Nuevo rol
+Nuevo flujo de trabajo
+Sin tickets
+Aún no hay nada
+Iniciar sesión
+Usuario
+Contraseña
+Verificar
+Volver a dispositivos
+Privilegios
+Apariencia e idioma

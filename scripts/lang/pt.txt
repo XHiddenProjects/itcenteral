@@ -1,0 +1,126 @@
+Painel
+Dispositivos
+Vulnerabilidades
+Conformidade e MDM
+Suporte
+Implantação
+Documentação
+Rede
+Active Directory
+Tarefas e trabalhos
+Fluxos de trabalho
+Configurações
+Minha conta
+Sair
+Operações
+Serviço
+Infraestrutura
+Administração
+Pesquisar…
+Ao vivo
+Ir para o conteúdo
+Salvar
+Cancelar
+Fechar
+Excluir
+Editar
+Adicionar dispositivo
+Importar CSV
+Exportar
+Conectar um telefone
+Verificar agora
+Verificar selecionados
+Testar conexão
+Visão geral
+Software
+Atualizar
+Desinstalar
+Gerenciar
+Atividade
+Nome
+Status
+Etiquetas
+Última verificação
+Visto por último
+Sistema operacional
+Dispositivo
+Função
+Usuários
+Funções
+Senha atual
+Nova senha
+Alterar senha
+Aparência
+Tema
+Claro
+Escuro
+Seguir o sistema
+Idioma
+Detectar automaticamente
+Crítica
+Alta
+Média
+Baixa
+Aberto
+Resolvido
+Em andamento
+Aguardando
+Fechado
+Ativo
+Todos
+Gravidade
+Achado
+Exportar CSV
+Novo chamado
+Chamados
+Base de conhecimento
+Prioridade
+Responsável
+Atualizado
+Pacotes
+Implantações
+Novo pacote
+Credenciais
+Servidor
+Plugins
+Atualizações
+Logs
+Registro de auditoria
+Webhooks
+Ativado
+ativo
+inativo
+online
+offline
+Executar
+Aprovar
+Rejeitar
+Pausar
+Retomar
+Execuções recentes
+Atividade recente
+Frota por plataforma
+Dispositivos online
+Achados abertos
+Dispositivos de maior risco
+Pontuação de conformidade
+Segurança
+Inventário
+Hardware
+Armazenamento
+Memória
+Nome do host
+Descrição
+Pesquisar
+Adicionar usuário
+Nova função
+Novo fluxo de trabalho
+Nenhum chamado
+Nada aqui ainda
+Entrar
+Nome de usuário
+Senha
+Verificar
+Voltar aos dispositivos
+Privilégios
+Aparência e idioma

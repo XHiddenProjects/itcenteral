@@ -13,7 +13,7 @@ from .security import current_user, require
 
 router = APIRouter(prefix="/api/docs", tags=["docs"])
 
-EDITORS = ("markdown", "blocks", "diagram")
+EDITORS = ("markdown", "html", "bbcode")
 DEFAULT_SETTINGS = {
     "default_editor": "markdown", "editors": list(EDITORS), "allow_protection": True, "unlock_minutes": 30,
     "min_password_length": 8, "mermaid_theme": "default", "allow_export": True, "protect_new_spaces": False,
@@ -24,7 +24,54 @@ DEFAULT_SETTINGS = {
 def settings() -> dict:
     s = dict(DEFAULT_SETTINGS)
     s.update(db.get_setting("docs_settings", {}) or {})
+    s["editors"] = [e for e in s.get("editors", []) if e in EDITORS] or list(EDITORS)  # older installs listed blocks / diagram
+    if s.get("default_editor") not in s["editors"]:
+        s["default_editor"] = s["editors"][0]
     return s
+
+
+def _blocks_to_markdown(blocks: list) -> str:
+    out = []
+    for b in blocks or []:
+        t, ls = str(b.get("text", "")), str(b.get("text", "")).split("\n")
+        ty = b.get("type")
+        if ty in ("h1", "h2", "h3"):
+            out.append("#" * int(ty[1]) + " " + t)
+        elif ty == "bullets":
+            out.append("\n".join("- " + x for x in ls))
+        elif ty == "numbers":
+            out.append("\n".join(f"{i + 1}. {x}" for i, x in enumerate(ls)))
+        elif ty == "todo":
+            out.append("\n".join(("- [x] " + x[4:]) if x.lower().startswith("[x] ") else "- [ ] " + (x[4:] if x.startswith("[ ] ") else x) for x in ls))
+        elif ty == "quote":
+            out.append("\n".join("> " + x for x in ls))
+        elif ty == "callout":
+            out.append("> [!NOTE]\n" + "\n".join("> " + x for x in ls))
+        elif ty == "code":
+            lang = b.get("lang", "")
+            out.append("```" + (lang if lang.replace("+", "").replace("#", "").replace("-", "").isalnum() and len(lang) < 21 else "") + "\n" + t + "\n```")
+        elif ty == "diagram":
+            out.append("```mermaid\n" + t + "\n```")
+        elif ty == "divider":
+            out.append("---")
+        else:
+            out.append(t)
+    return "\n\n".join(out)
+
+
+def migrate_editors() -> None:
+    """The block and diagram editors were replaced by HTML and BBCode. Existing pages keep their content as Markdown."""
+    for table in ("doc_pages", "doc_versions"):
+        for r in db.q(f"SELECT id, body, blocks, editor FROM {table} WHERE editor IN ('blocks','diagram')"):
+            if r["editor"] == "diagram":
+                body = "```mermaid\n" + (r["body"] or "") + "\n```"
+            else:
+                try:
+                    body = _blocks_to_markdown(json.loads(r["blocks"])) if r["blocks"] else (r["body"] or "")
+                except (ValueError, AttributeError, TypeError):
+                    body = r["body"] or ""
+            db.update(table, r["id"], body=body, blocks=None, editor="markdown")
+    db.run("UPDATE doc_spaces SET editor='markdown' WHERE editor IN ('blocks','diagram')")
 
 
 # --------------------------------------------------------------------------- unlock tokens
@@ -97,8 +144,8 @@ def get_settings(user: dict = Depends(current_user)):
 
 
 class DocSettings(BaseModel):
-    default_editor: Literal["markdown", "blocks", "diagram"] = "markdown"
-    editors: list[Literal["markdown", "blocks", "diagram"]] = Field(min_length=1)
+    default_editor: Literal["markdown", "html", "bbcode"] = "markdown"
+    editors: list[Literal["markdown", "html", "bbcode"]] = Field(min_length=1)
     allow_protection: bool = True
     unlock_minutes: int = Field(30, ge=1, le=1440)
     min_password_length: int = Field(8, ge=4, le=128)
@@ -125,7 +172,7 @@ class SpaceIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field("", max_length=300)
     icon: str = Field("book", max_length=20, pattern=r"^[a-z\-]+$")
-    editor: Literal["markdown", "blocks", "diagram"] = "markdown"
+    editor: Literal["markdown", "html", "bbcode"] = "markdown"
     password: Optional[str] = Field(None, max_length=200)
     remove_password: bool = False
 
@@ -233,7 +280,7 @@ class PageIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     body: str = Field("", max_length=500_000)
     blocks: Optional[list] = None
-    editor: Literal["markdown", "blocks", "diagram"] = "markdown"
+    editor: Literal["markdown", "html", "bbcode"] = "markdown"
     tags: str = Field("", max_length=200)
     position: Optional[int] = None
     base_version: Optional[int] = None
@@ -486,9 +533,7 @@ def public_page(slug: str, pid: int, request: Request):
     if not p:
         raise HTTPException(404, "Not found")
     body = p["body"] or ""
-    if p["editor"] == "diagram":
-        body = "```mermaid\n" + body + "\n```"
-    return {"id": p["id"], "title": p["title"], "body": body, "tags": p["tags"], "updated": p["updated"], "author": p["author"]}
+    return {"id": p["id"], "title": p["title"], "body": body, "editor": p["editor"] if p["editor"] in EDITORS else "markdown", "tags": p["tags"], "updated": p["updated"], "author": p["author"]}
 
 
 @pub_router.get("/{slug}/search")

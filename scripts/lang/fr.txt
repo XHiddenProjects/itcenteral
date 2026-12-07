@@ -1,0 +1,126 @@
+Tableau de bord
+Appareils
+Vulnérabilités
+Conformité et MDM
+Assistance
+Déploiement
+Documentation
+Réseau
+Active Directory
+Tâches et travaux
+Flux de travail
+Paramètres
+Mon compte
+Se déconnecter
+Opérations
+Service
+Infrastructure
+Admin
+Rechercher…
+En direct
+Aller au contenu
+Enregistrer
+Annuler
+Fermer
+Supprimer
+Modifier
+Ajouter un appareil
+Importer un CSV
+Exporter
+Connecter un téléphone
+Analyser maintenant
+Analyser la sélection
+Tester la connexion
+Aperçu
+Logiciels
+Mettre à jour
+Désinstaller
+Gérer
+Activité
+Nom
+Statut
+Étiquettes
+Dernière analyse
+Dernière activité
+Système d’exploitation
+Appareil
+Rôle
+Utilisateurs
+Rôles
+Mot de passe actuel
+Nouveau mot de passe
+Changer le mot de passe
+Apparence
+Thème
+Clair
+Sombre
+Suivre le système
+Langue
+Détection automatique
+Critique
+Élevée
+Moyenne
+Faible
+Ouvert
+Résolu
+En cours
+En attente
+Fermé
+Actif
+Tous
+Gravité
+Constat
+Exporter en CSV
+Nouveau ticket
+Tickets
+Base de connaissances
+Priorité
+Assigné à
+Mis à jour
+Paquets
+Déploiements
+Nouveau paquet
+Identifiants
+Serveur
+Extensions
+Mises à jour
+Journaux
+Journal d’audit
+Webhooks
+Activé
+oui
+non
+en ligne
+hors ligne
+Exécuter
+Approuver
+Rejeter
+Suspendre
+Reprendre
+Exécutions récentes
+Activité récente
+Parc par plateforme
+Appareils en ligne
+Constats ouverts
+Appareils les plus à risque
+Score de conformité
+Sécurité
+Inventaire
+Matériel
+Stockage
+Mémoire
+Nom d’hôte
+Description
+Rechercher
+Ajouter un utilisateur
+Nouveau rôle
+Nouveau flux de travail
+Aucun ticket
+Rien pour le moment
+Se connecter
+Nom d’utilisateur
+Mot de passe
+Vérifier
+Retour aux appareils
+Privilèges
+Apparence et langue

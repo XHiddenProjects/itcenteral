@@ -1,5 +1,6 @@
 """Active Directory management + security hygiene audit over LDAP/LDAPS (ldap3)."""
 import datetime as dt
+import re
 import logging
 import ssl
 import time
@@ -8,7 +9,7 @@ import ldap3
 from ldap3.utils.conv import escape_filter_chars
 
 from . import db, security
-from .errors import PublicError
+from .errors import PublicError, UserError
 
 USER_ATTRS = ["sAMAccountName", "displayName", "mail", "userAccountControl", "lastLogonTimestamp", "pwdLastSet",
               "lockoutTime", "memberOf", "whenCreated", "distinguishedName", "department", "title", "description",
@@ -26,6 +27,10 @@ logger = logging.getLogger("itcenteral.ad")
 
 class ADError(PublicError):
     pass
+
+
+class ADInputError(ADError, UserError):
+    """A request that is wrong or refused by our own safety rules (reported as 400), not a directory failure."""
 
 
 def get_config() -> dict | None:
@@ -208,6 +213,214 @@ def group_membership(sam: str, group_dn: str, add: bool) -> str:
         if not fn([e["dn"]], group_dn):
             raise ADError(f"Directory refused: {c.result.get('description')}")
         return f"{'Added' if add else 'Removed'} {sam}"
+    finally:
+        c.unbind()
+
+
+# --------------------------------------------------------------------------- create / update / delete (users and groups)
+_SAM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$")
+_GNAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
+_TEXT = re.compile(r"^[^\x00-\x1f]{0,256}$")
+GROUP_TYPES = {("global", True): -2147483646, ("universal", True): -2147483640, ("domainlocal", True): -2147483644,
+               ("global", False): 2, ("universal", False): 8, ("domainlocal", False): 4}
+USER_EDIT = {"name": "displayName", "first": "givenName", "last": "sn", "mail": "mail", "department": "department",
+             "title": "title", "phone": "telephoneNumber", "description": "description"}
+PROTECTED_USERS = {"administrator", "krbtgt", "guest"}
+
+
+def _base() -> str:
+    return get_config()["base_dn"]
+
+
+def _in_base(dn: str) -> bool:
+    b = _base().lower().replace(" ", "")
+    d = (dn or "").lower().replace(" ", "")
+    return d == b or d.endswith("," + b)
+
+
+def _container(ou: str | None) -> str:
+    """Where new objects go: the given OU/container (must be inside the configured base) or CN=Users."""
+    if not ou:
+        return "CN=Users," + _base()
+    if not _in_base(ou) or not re.match(r"^(OU|CN)=", ou, re.I) or len(ou) > 500:
+        raise ADInputError("The container must be an OU or CN inside the configured base DN")
+    return ou
+
+
+def _domain_suffix() -> str:
+    parts = [p.split("=", 1)[1] for p in _base().split(",") if p.strip().lower().startswith("dc=")]
+    return ".".join(parts)
+
+
+def _check_text(label: str, v) -> str:
+    v = "" if v is None else str(v).strip()
+    if not _TEXT.match(v):
+        raise ADInputError(f"{label} contains characters that are not allowed or is too long")
+    return v
+
+
+def _refused(c) -> ADError:
+    return ADError(f"Directory refused the change: {c.result.get('description')} {c.result.get('message', '')}".strip())
+
+
+def _guard_user(sam: str, row_attrs: dict) -> None:
+    cfg = get_config()
+    bind = str(cfg.get("bind_user") or "")
+    me = ""
+    if bind and "=" not in bind:  # DOMAIN\\user or user@domain; a DN cannot be compared by name
+        me = bind.split("\\")[-1].split("@")[0]
+    if sam.lower() in PROTECTED_USERS or (me and sam.lower() == me.lower()):
+        raise ADInputError(f"{sam} is a protected account (built-in or the account ITCenteral uses) and cannot be changed this way")
+    if _i(row_attrs.get("adminCount")) == 1:
+        raise ADInputError(f"{sam} is a privileged account (adminCount=1). Change privileged accounts in Active Directory itself")
+
+
+def create_user(sam: str, password: str, first: str = "", last: str = "", name: str = "", mail: str = "", ou: str | None = None,
+                department: str = "", title: str = "", enabled: bool = True, must_change: bool = True) -> str:
+    if not _SAM.match(sam or ""):
+        raise ADInputError("Account name must be 1-20 letters, digits, dot, dash or underscore")
+    if not password or len(password) < 12:
+        raise ADInputError("Password must be at least 12 characters")
+    first, last, mail = _check_text("First name", first), _check_text("Last name", last), _check_text("Email", mail)
+    department, title = _check_text("Department", department), _check_text("Title", title)
+    display = _check_text("Display name", name) or (f"{first} {last}".strip() or sam)
+    cn = re.sub(r'[\\,+"<>;=#/]', " ", display).strip()[:64] or sam
+    container = _container(ou)
+    c = connect()
+    try:
+        if not (get_config()["use_ssl"] or c.tls_started):
+            raise ADInputError("Creating accounts needs LDAPS (enable SSL in AD settings) because the password is set over LDAP")
+        if _search(c, f"(sAMAccountName={escape_filter_chars(sam)})", ["sAMAccountName"], 1):
+            raise ADInputError(f"An account named {sam} already exists")
+        dn = f"CN={ldap3.utils.dn.escape_rdn(cn)},{container}"
+        attrs = {"sAMAccountName": sam, "userPrincipalName": f"{sam}@{_domain_suffix()}", "displayName": display, "userAccountControl": 514}
+        for k, v in (("givenName", first), ("sn", last), ("mail", mail), ("department", department), ("title", title)):
+            if v:
+                attrs[k] = v
+        if not c.add(dn, ["top", "person", "organizationalPerson", "user"], attrs):
+            raise _refused(c)
+        try:
+            if not c.extend.microsoft.modify_password(dn, password):
+                raise _refused(c)
+            flags = 512 if enabled else 514
+            if not c.modify(dn, {"userAccountControl": [(ldap3.MODIFY_REPLACE, [flags])]}):
+                raise _refused(c)
+            if must_change and not c.modify(dn, {"pwdLastSet": [(ldap3.MODIFY_REPLACE, [0])]}):
+                raise _refused(c)
+        except Exception:
+            c.delete(dn)  # do not leave a half-made, password-less account behind
+            raise
+        return f"Created {sam}" + ("" if enabled else " (disabled)")
+    finally:
+        c.unbind()
+
+
+def update_user(sam: str, changes: dict) -> str:
+    mods = {}
+    for k, v in changes.items():
+        if k not in USER_EDIT:
+            raise ADInputError(f"Cannot change “{k}”")
+        v = _check_text(k, v)
+        mods[USER_EDIT[k]] = [(ldap3.MODIFY_REPLACE, [v] if v else [])]
+    if not mods:
+        raise ADInputError("Nothing to change")
+    c = connect()
+    try:
+        e = _find_user_full(c, sam)
+        _guard_user(sam, e["attributes"])
+        if not c.modify(e["dn"], mods):
+            raise _refused(c)
+        return f"Updated {sam}"
+    finally:
+        c.unbind()
+
+
+def _find_user_full(c, sam: str) -> dict:
+    res = _search(c, f"(&(objectCategory=person)(objectClass=user)(sAMAccountName={escape_filter_chars(sam)}))", USER_ATTRS + ["adminCount"], 1)
+    if not res:
+        raise ADInputError(f"User {sam} not found")
+    return res[0]
+
+
+def delete_user(sam: str) -> str:
+    c = connect()
+    try:
+        e = _find_user_full(c, sam)
+        _guard_user(sam, e["attributes"])
+        if not c.delete(e["dn"]):
+            raise _refused(c)
+        return f"Deleted {sam}"
+    finally:
+        c.unbind()
+
+
+def _find_group(c, dn: str) -> dict:
+    if not _in_base(dn):
+        raise ADInputError("That group is outside the configured base DN")
+    res = _search(c, "(objectClass=group)", ["cn", "adminCount", "objectSid", "groupType"], 1, base=dn)
+    if not res:
+        raise ADInputError("Group not found")
+    return res[0]
+
+
+def _guard_group(e: dict) -> None:
+    a = e["attributes"]
+    name = _s(a.get("cn"))
+    sid = a.get("objectSid")
+    sid = sid[0] if isinstance(sid, list) and sid else sid
+    rid = None
+    if isinstance(sid, str) and sid.startswith("S-"):
+        try:
+            rid = int(sid.rsplit("-", 1)[1])
+        except ValueError:
+            rid = None
+    if name in PRIV_GROUPS or _i(a.get("adminCount")) == 1 or (rid is not None and rid < 1000):
+        raise ADInputError(f"“{name}” is a built-in or privileged group and cannot be changed or deleted here")
+
+
+def create_group(name: str, description: str = "", scope: str = "global", security: bool = True, ou: str | None = None) -> str:
+    if not _GNAME.match(name or ""):
+        raise ADInputError("Group name must be 1-64 letters, digits, spaces, dot, dash or underscore")
+    if (scope, bool(security)) not in GROUP_TYPES:
+        raise ADInputError("Scope must be global, universal or domainlocal")
+    if name in PRIV_GROUPS:
+        raise ADInputError("That name belongs to a built-in privileged group")
+    description = _check_text("Description", description)
+    container = _container(ou)
+    c = connect()
+    try:
+        if _search(c, f"(sAMAccountName={escape_filter_chars(name)})", ["sAMAccountName"], 1):
+            raise ADInputError(f"An object named {name} already exists")
+        attrs = {"sAMAccountName": name, "groupType": GROUP_TYPES[(scope, bool(security))]}
+        if description:
+            attrs["description"] = description
+        if not c.add(f"CN={ldap3.utils.dn.escape_rdn(name)},{container}", ["top", "group"], attrs):
+            raise _refused(c)
+        return f"Created group {name}"
+    finally:
+        c.unbind()
+
+
+def update_group(dn: str, description: str) -> str:
+    description = _check_text("Description", description)
+    c = connect()
+    try:
+        _guard_group(_find_group(c, dn))
+        if not c.modify(dn, {"description": [(ldap3.MODIFY_REPLACE, [description] if description else [])]}):
+            raise _refused(c)
+        return "Updated group"
+    finally:
+        c.unbind()
+
+
+def delete_group(dn: str) -> str:
+    c = connect()
+    try:
+        e = _find_group(c, dn)
+        _guard_group(e)
+        if not c.delete(dn):
+            raise _refused(c)
+        return f"Deleted group {_s(e['attributes'].get('cn'))}"
     finally:
         c.unbind()
 

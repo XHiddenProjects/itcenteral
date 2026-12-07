@@ -1,6 +1,7 @@
 # /etc/systemd/system/itcenteral.service
 #   sudo useradd -r -m -d /opt/itcenteral itcenteral
 #   sudo -u itcenteral python3 -m venv /opt/itcenteral/venv && sudo -u itcenteral /opt/itcenteral/venv/bin/pip install -r /opt/itcenteral/backend/requirements.txt
+#   sudo sh /opt/itcenteral/scripts/open-firewall.sh        # opens TCP 8787 (ufw / firewalld), safe to repeat
 #   sudo systemctl daemon-reload && sudo systemctl enable --now itcenteral
 #   sudo journalctl -u itcenteral | grep "setup token"      # first-run token
 [Unit]

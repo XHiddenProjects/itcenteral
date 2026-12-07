@@ -30,11 +30,11 @@ async function render(id, push) {
     if (push) history.pushState({ id }, '', href(p));
     document.title = `${p.title} · ${SPACE.name}`;
     main.innerHTML = `<h1 class="pd-title">${esc(p.title)}</h1><div class="pd-meta">Updated ${new Date(p.updated * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}</div><div class="md" id="pd-body"></div>`;
-    const body = $('#pd-body'); body.innerHTML = OD.md.render(p.body || '');
+    const body = $('#pd-body'); OD.md.mount(body, OD.md.docHtml(p.body || '', p.editor));
     const used = new Set(), heads = $$('h2,h3', body);
     heads.forEach(h => { let s = slugOf(h.textContent) || 'section'; while (used.has(s)) s += '-x'; used.add(s); h.id = s; const a = document.createElement('a'); a.className = 'anchor'; a.href = '#' + s; a.setAttribute('aria-label', 'Link to this section'); a.textContent = '#'; h.appendChild(a); });
     $('#pd-toc').innerHTML = heads.length > 1 ? '<b>On this page</b>' + heads.map(h => `<a class="${h.tagName === 'H3' ? 'l3' : ''}" href="#${h.id}">${esc(h.firstChild.textContent)}</a>`).join('') : '';
-    OD.md.mermaid(body, dark.matches ? 'dark' : 'default');
+    OD.md.mermaid(body, dark.matches ? 'dark' : 'default'); OD.md.highlight(body);
     if (location.hash) $('#' + CSS.escape(location.hash.slice(1)))?.scrollIntoView();
     else if (push) window.scrollTo(0, 0);
     $('#pd-nav').classList.remove('open'); $('#pd-menu').setAttribute('aria-expanded', 'false');

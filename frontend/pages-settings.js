@@ -31,6 +31,7 @@ PANES.account = async p => {
         <div class="seg" role="group" aria-label="Light or dark version">${[['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']].map(([m, n]) => `<button type="button" class="btn sm ${(OD.prefs.mode || 'system') === m ? 'primary' : ''}" data-act="pref-mode" data-id="${m}" aria-pressed="${(OD.prefs.mode || 'system') === m}">${n}</button>`).join('')}</div>
         <div class="theme-grid mt">${fams.map(f => `<button class="theme-card ${cur === f.id ? 'on' : ''}" data-act="pref-theme" data-id="${esc(f.id)}" aria-pressed="${cur === f.id}">${pv(esc(f.id + '-' + swMode))}<b>${esc(f.name)}</b></button>`).join('')}</div>` : ''}
       <h3 class="mt">Accent colour</h3><div class="swatches">${ACCENTS.map(c => `<button style="background:${c}" class="${(OD.prefs.accent || ACCENTS[0]) === c ? 'on' : ''}" data-act="pref-accent" data-id="${c}" aria-label="Accent ${c}"></button>`).join('')}<input type="color" value="${esc(OD.prefs.accent || ACCENTS[0])}" data-change="pref-accent-pick" aria-label="Custom accent colour"><button class="btn sm" data-act="pref-accent" data-id="">Reset</button></div>
+      <div class="row2 mt">${field('Language', 'lang', { value: OD.i18n.current(), opts: OD.i18n.options(), attrs: 'data-change="pref-lang"', hint: 'Automatic follows your browser. More languages can be added as files in the data folder (see docs/LANGUAGES.md).' })}</div>
       <div class="row2 mt">${field('Density', 'density', { value: OD.prefs.density || 'comfortable', opts: [['comfortable', 'Comfortable'], ['compact', 'Compact']], attrs: 'data-change="pref-select"' })}${field('Text size', 'font', { value: OD.prefs.font || 'normal', opts: [['small', 'Small'], ['normal', 'Normal'], ['large', 'Large']], attrs: 'data-change="pref-select"' })}</div>`)}
     <div class="grid" style="align-content:start">
     ${card('Change password', field('Current password', 'current', { type: 'password', req: true }) + field('New password', 'new', { type: 'password', req: true, v: 'min:12', hint: 'At least 12 characters' }) + field('Repeat new password', 'again', { type: 'password', req: true, v: 'same:new' }) + btn('Update password', 'acct-pw', { cls: 'primary' }))}
@@ -43,6 +44,7 @@ Object.assign(OD.acts, {
   'pref-theme': el => { OD.savePrefs({ theme: el.dataset.id }); setTimeout(reload, 0); },
   'pref-accent': el => { OD.savePrefs({ accent: el.dataset.id || null }); setTimeout(reload, 0); },
   'pref-accent-pick': el => OD.savePrefs({ accent: el.value }),
+  'pref-lang': el => OD.i18n.set(el.value),
   'pref-select': el => OD.savePrefs({ [el.name]: el.value }),
   'acct-pw': async () => { if (!OD.validate(pane())) return; const f = OD.formData(pane()); await api('/auth/password', { method: 'POST', body: { current: f.current, new: f.new } }); OD.toast('Password updated', 'ok'); $$('[name=current],[name=new],[name=again]', pane()).forEach(i => i.value = ''); },
   'key-new': () => OD.modal({ title: 'New API key', ok: 'Create key', body: field('Name', 'name', { req: true, v: 'max:60', ph: 'e.g. backup script' }), onOk: async m => { const r = await api('/auth/keys', { method: 'POST', body: { name: OD.formData(m).name } });
@@ -75,17 +77,38 @@ Object.assign(OD.acts, {
 });
 
 /* ============================================================ users */
-let USERS = [];
+let USERS = [], ROLES = null;
 PANES.users = async p => {
-  USERS = await api('/users');
-  p.innerHTML = `<div class="toolbar"><span class="grow"></span>${btn('Add user', 'us-new', { icon: 'plus', cls: 'primary' })}</div><div class="card">${table([{ h: 'User', f: r => `<b>${esc(r.username)}</b><div class="muted">${esc(r.email || '')}</div>` }, { h: 'Role', f: r => badge(r.role, r.role === 'admin' ? 'high' : 'unknown') }, { h: 'MFA', f: r => r.mfa_enabled ? badge('on', 'ok') : badge('off', 'unknown') }, { h: 'State', f: r => r.disabled ? badge('disabled', 'fail') : badge('active', 'ok') }, { h: 'Last login', f: r => fmt.ago(r.last_login) },
-    { h: '', cls: 'right nowrap', f: r => btn('Edit', 'us-edit', { id: r.id, cls: 'sm' }) + (r.mfa_enabled ? ' ' + btn('Reset MFA', 'us-mfa', { id: r.id, cls: 'sm' }) : '') + (r.username !== OD.me.username ? ' ' + btn('', 'us-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '') }], USERS)}</div>`;
+  [USERS, ROLES] = await Promise.all([api('/users'), api('/roles')]);
+  const roleBadge = r => badge(r, r === 'admin' ? 'high' : ['viewer', 'technician'].includes(r) ? 'unknown' : 'info');
+  p.innerHTML = `<div class="toolbar"><span class="grow"></span>${btn('Add user', 'us-new', { icon: 'plus', cls: 'primary' })}</div><div class="card">${table([{ h: 'User', f: r => `<b>${esc(r.username)}</b><div class="muted">${esc(r.email || '')}</div>` }, { h: 'Role', f: r => roleBadge(r.role) }, { h: 'MFA', f: r => r.mfa_enabled ? badge('on', 'ok') : badge('off', 'unknown') }, {
+    h: '', cls: 'right nowrap', f: r => btn('Edit', 'us-edit', { id: r.id, cls: 'sm' }) + (r.mfa_enabled ? ' ' + btn('Reset MFA', 'us-mfa', { id: r.id, cls: 'sm' }) : '') + (r.username !== OD.me.username ? ' ' + btn('', 'us-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '') }], USERS)}</div>
+    <div class="toolbar mt"><h3 style="margin:0">Roles</h3><span class="grow"></span>${btn('New role', 'role-new', { icon: 'plus' })}</div>
+    <p class="hint">Viewer, technician and admin are built in. A custom role starts with read-only access and adds only the privileges you tick. You can only give privileges you have yourself.</p>
+    <div class="card">${table([{ h: 'Role', f: r => `<b>${esc(r.name)}</b>${r.builtin ? ' ' + badge('built in', 'unknown') : ''}<div class="muted">${esc(r.description || '')}</div>` }, { h: 'Privileges', f: r => r.name === 'admin' ? 'All' : `${r.privs.length} of ${ROLES.privileges.length}` }, { h: 'Users', f: r => r.users },
+    { h: '', cls: 'right nowrap', f: r => btn(r.builtin ? 'View' : 'Edit', 'role-edit', { id: r.name, cls: 'sm' }) + (r.builtin ? '' : ' ' + btn('', 'role-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete role"' })) }], ROLES.roles)}</div>`;
 };
-function userModal(u) {
-  OD.modal({ title: u ? 'Edit user' : 'Add user', body: field('Username', 'username', { value: u?.username, req: true, v: 'username' }) + field('Email', 'email', { value: u?.email, v: 'email' }) + field('Role', 'role', { value: u?.role || 'viewer', opts: [['viewer', 'Viewer — read only'], ['technician', 'Technician — scans, helpdesk, docs, safe actions'], ['admin', 'Admin — everything']] }) + field(u ? 'New password (leave blank to keep)' : 'Password (min 12 chars)', 'password', { type: 'password', req: !u, v: 'min:12' }) + field('Disabled', 'disabled', { type: 'checkbox', value: u?.disabled }),
+async function userModal(u) {
+  const rs = (ROLES || await api('/roles')).roles;
+  OD.modal({ title: u ? 'Edit user' : 'Add user', body: field('Username', 'username', { value: u?.username, req: true, v: 'username' }) + field('Email', 'email', { value: u?.email, v: 'email' }) + field('Role', 'role', { value: u?.role || 'viewer', opts: rs.map(r => [r.name, `${r.name} — ${r.description || 'custom role'}`]) }) + field(u ? 'New password (leave blank to keep)' : 'Password', 'password', { type: 'password', req: !u, v: 'password' }),
     onOk: async el => { const f = OD.formData(el); if (!f.password) delete f.password; await api(u ? '/users/' + u.id : '/users', { method: u ? 'PUT' : 'POST', body: f }); reload(); } });
 }
+function roleModal(r) {
+  const { privileges, roles } = ROLES, ro = r && r.builtin, have = new Set(r ? r.privs : []);
+  const groups = [...new Set(privileges.map(p => p.group))];
+  const grid = groups.map(g => `<fieldset class="priv-group"><legend>${esc(g)}</legend>${privileges.filter(p => p.group === g).map(p => `<label class="chk"><input type="checkbox" name="priv" value="${esc(p.id)}" ${have.has(p.id) ? 'checked' : ''} ${ro ? 'disabled' : ''}> ${esc(p.label)}</label>`).join('')}</fieldset>`).join('');
+  const tpl = ro ? '' : field('Start from', 'tpl', { value: '', opts: [['', 'Keep my selection'], ...roles.filter(x => x.builtin).map(x => [x.name, `Copy the ${x.name} privileges`])] });
+  OD.modal({ title: r ? (ro ? `Built-in role: ${r.name}` : `Edit role: ${r.name}`) : 'New role', wide: true, ok: ro ? 'Close' : 'Save',
+    body: `${field('Name', 'name', { value: r?.name, req: true, attrs: r ? 'disabled' : '', ph: 'helpdesk-lead', hint: 'Lower-case letters, digits, - and _. Cannot be changed later.' })}${field('Description', 'description', { value: r?.description, v: 'max:200' })}${tpl}<div class="priv-grid">${grid}</div>`,
+    onOk: async el => { if (ro) return; const f = OD.formData(el), privs = [...el.querySelectorAll('input[name=priv]:checked')].map(i => i.value);
+      const body = { name: r ? r.name : f.name, description: f.description || '', privs };
+      await api(r ? '/roles/' + r.id : '/roles', { method: r ? 'PUT' : 'POST', body }); reload(); } });
+  const m = document.querySelector('.modal'), sel = m && m.querySelector('[name=tpl]');
+  if (sel) sel.addEventListener('change', () => { const t = roles.find(x => x.name === sel.value); if (t) m.querySelectorAll('input[name=priv]').forEach(i => { i.checked = t.privs.includes(i.value); }); });
+}
 Object.assign(OD.acts, {
+  'role-new': () => roleModal(), 'role-edit': el => roleModal(ROLES.roles.find(r => r.name === el.dataset.id)),
+  'role-del': el => OD.confirm('Delete this role?', async () => { await api('/roles/' + el.dataset.id, { method: 'DELETE' }); reload(); }, { ok: 'Delete' }),
   'us-new': () => userModal(), 'us-edit': el => userModal(USERS.find(u => u.id === +el.dataset.id)),
   'us-del': el => OD.confirm('Delete this user?', async () => { await api('/users/' + el.dataset.id, { method: 'DELETE' }); reload(); }, { ok: 'Delete' }),
   'us-mfa': el => OD.confirm('Turn off MFA for this user? They can enrol again at next sign-in. Use this when they lost their device and backup codes.', async () => { await api(`/users/${el.dataset.id}/mfa/reset`, { method: 'POST' }); OD.toast('MFA reset', 'ok'); reload(); }, { ok: 'Reset MFA' }),
@@ -104,6 +127,7 @@ PANES.server = async p => {
   p.innerHTML = `${s.restart_required ? `<div class="banner warn">${icon('alert')}<div>Saved changes will apply after a restart. ${s.can_restart || DESK ? '' : 'This packaged build cannot restart itself; quit and reopen the app or restart the service.'} ${s.can_restart ? btn('Restart now', 'srv-restart', { cls: 'sm', extra: 'style="margin-left:8px"' }) : DESK ? btn('Restart app now', 'srv-app-restart', { cls: 'sm', extra: 'style="margin-left:8px"' }) : ''}</div></div>` : ''}
     <div class="grid g2"><div class="card"><div class="hd"><h2>Network</h2></div><div class="bd">
       ${fld('Listen address (host)', 'host', { req: true, v: 'host', hint: '127.0.0.1 = this computer only, 0.0.0.0 = all interfaces.' })}${fld('Port', 'port', { type: 'number', req: true, v: 'port' })}
+      ${fld('Public address (domain or IP)', 'public_url', { v: 'max:200', ph: 'https://itc.example.com or http://192.168.1.10:8787', hint: 'Every link and command (enrolment, phone links, GPS reporter, documentation links, download links) uses this address. Leave blank to use this server\u2019s own IP address and port. Applies immediately.' })}
       ${fld('HTTPS certificate file (PEM)', 'tls_cert', { v: 'max:500', ph: '/path/fullchain.pem' })}${fld('HTTPS private key file', 'tls_key', { v: 'max:500', ph: '/path/privkey.pem' })}
       <div class="gap" style="margin:-4px 0 8px">${btn('Generate self-signed certificate', 'cert-gen', { icon: 'lock', extra: it.tls_cert.source === 'env' || it.tls_key.source === 'env' ? 'disabled title="Locked by an environment variable"' : '' })}</div>
       <p class="hint">${s.tls_active ? badge('HTTPS on', 'ok') : badge('HTTP', 'unknown')} Provide both files to serve HTTPS directly, generate a self-signed pair with the button above, or keep HTTP behind a TLS reverse proxy. Browsers warn about self-signed certificates until you trust the certificate on each computer; for production use a certificate from your own CA or a public one.</p></div></div>
@@ -134,9 +158,9 @@ Object.assign(OD.acts, {
   },
   'srv-app-restart': () => OD.confirm('Restart ITCenteral now? The window closes and reopens with the new settings.', () => window.itcenteralDesktop.restart(), { ok: 'Restart', danger: false }),
   'srv-save': async () => { if (!OD.validate(pane())) return; const f = OD.formData(pane()), cur = pane()._s.items;
-    const body = { host: f.host.trim(), port: +f.port, session_hours: +f.session_hours, workers: +f.workers, allow_public_scan: !!f.allow_public_scan, log_level: f.log_level, tls_cert: f.tls_cert || '', tls_key: f.tls_key || '' };
+    const body = { host: f.host.trim(), port: +f.port, session_hours: +f.session_hours, workers: +f.workers, allow_public_scan: !!f.allow_public_scan, log_level: f.log_level, tls_cert: f.tls_cert || '', tls_key: f.tls_key || '', public_url: (f.public_url || '').trim() };
     if (!!body.tls_cert !== !!body.tls_key) throw new Error('Provide both the certificate and the key, or neither');
-    const r = await api('/settings/server', { method: 'PUT', body }); OD.toast('Saved — restart to apply', 'ok'); (r.warnings || []).forEach(w => OD.toast(w, 'err'));
+    const r = await api('/settings/server', { method: 'PUT', body }); OD.resetBase(); OD.toast('Saved — restart to apply', 'ok'); (r.warnings || []).forEach(w => OD.toast(w, 'err'));
     if (r.locked_by_environment.length) OD.toast('Not changed, locked by environment variable: ' + r.locked_by_environment.map(k => cur[k].env).join(', ') + '. Remove it to edit here.', 'err');
     pane()._new = { port: body.port, tls: !!body.tls_cert, host: body.host, was: cur.port.running }; reload(); },
   'srv-restart': () => OD.confirm('Restart the server now? Everyone is signed out of in-flight operations; running scans stop.', async () => { const s = await api('/settings/server'), port = s.items.port.value, tls = !!(s.items.tls_cert.value && s.items.tls_key.value);
@@ -166,7 +190,7 @@ Object.assign(OD.acts, {
   'enr-off': () => OD.confirm('Turn off self-enrolment?', async () => { await api('/enroll/token', { method: 'DELETE' }); reload(); }, { ok: 'Turn off' }),
   'enr-new': async () => { const r = await api('/enroll/token', { method: 'POST' }); await enrolModal(r.token); reload(); },
   'enr-cmds': () => enrolModal(''),
-  'enr-copy-cmd': el => { const t = $('#enr-cmd', el.closest('.modal, [role=dialog]'))?.textContent || ''; navigator.clipboard?.writeText(t).then(() => OD.toast('Command copied', 'ok'), () => OD.toast('Copy failed: select the text and copy it by hand', 'err')); },
+  'enr-copy-cmd': el => { const t = $('#enr-cmd', el.closest('.modal, [role=dialog]'))?.textContent || ''; OD.copy(t, 'Command copied'); },
 });
 
 /* Enrolment: ready-to-run commands per operating system, with this server's reachable address and the token filled in. */
@@ -180,7 +204,7 @@ function enrolCmd(os, url, token, insecure) {
 async function enrolModal(token) {
   let info = { urls: [], listens_on_loopback: false, tls: false, port: 8787 };
   try { info = await api('/enroll/urls'); } catch (e) { /* fall back to the address in the browser */ }
-  const urls = info.urls.length ? info.urls : [location.origin], OSES = [['linux', 'Linux'], ['macos', 'macOS'], ['windows', 'Windows (PowerShell)']];
+  const urls = info.urls.length ? info.urls : [await OD.base()], OSES = [['linux', 'Linux'], ['macos', 'macOS'], ['windows', 'Windows (PowerShell)']];
   const m = OD.modal({ title: token ? 'Enrolment token created' : 'Enrolment commands', footer: false, body: `
     ${token ? `<div class="banner warn">${icon('alert')}<div>The token is shown only now. Anyone who has it can add a device from their IP address. Rotate it to revoke.</div></div>` : ''}
     ${info.listens_on_loopback ? `<div class="banner warn">${icon('alert')}<div>This server only listens on this computer (127.0.0.1), so other machines cannot reach it. Set the listen address to <b>0.0.0.0</b> under Settings → Server and restart, then use the commands below.</div></div>` : ''}

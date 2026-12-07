@@ -1,7 +1,7 @@
 {
   "name": "itcenteral",
   "productName": "ITCenteral",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "description": "Agentless IT operations console: helpdesk, inventory, vulnerability management, deployment, MDM, network and Active Directory.",
   "main": "main.js",
   "author": "ITCenteral",
@@ -53,10 +53,11 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "perMachine": false,
+      "perMachine": true,
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico"
+      "installerHeaderIcon": "build/icon.ico",
+      "include": "build/installer.nsh"
     },
     "mac": {
       "target": [
@@ -75,6 +76,10 @@
       "category": "Utility",
       "maintainer": "ITCenteral",
       "icon": "build/icon.png"
+    },
+    "deb": {
+      "afterInstall": "build/linux-after-install.sh",
+      "afterRemove": "build/linux-after-remove.sh"
     }
   },
   "homepage": "https://github.com/XHiddenProjects/itcenteral",

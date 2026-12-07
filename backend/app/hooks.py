@@ -43,6 +43,11 @@ EVENTS = {
     "gps.location": "A device reported or was given a new location (GPS plugin)",
     "gps.stolen": "A device was marked stolen (GPS plugin)",
     "gps.recovered": "A device was marked recovered (GPS plugin)",
+    "workflow.started": "A workflow run started",
+    "workflow.finished": "A workflow run finished",
+    "workflow.failed": "A workflow run failed, was rejected, timed out or was cancelled",
+    "workflow.approval": "A workflow is waiting for someone to approve a step",
+    "workflow.notify": "A workflow notification step fired",
     "plugin.changed": "A plugin was enabled, disabled or installed",
 }
 

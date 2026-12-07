@@ -17,9 +17,9 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from . import (actions, ad, collectors, compliance, connectors, db, deploy, hooks, live, logsetup, mfa, mobile, names, network, ops,
+from . import (workflows, roles, actions, ad, collectors, compliance, connectors, db, deploy, hooks, live, logsetup, mfa, mobile, names, network, ops,
                plugins, routes_account, routes_admin, routes_docs, security, updater, vulns)
-from .config import APP_NAME, FRONTEND_DIR, HOST, PORT, TLS_CERT, TLS_KEY
+from .config import APP_NAME, DATA_DIR, FRONTEND_DIR, HOST, PORT, TLS_CERT, TLS_KEY
 from .deps import dev_or_404, log, now
 from .errors import UserError, diagnose, public_message
 from .validate import valid_email
@@ -37,6 +37,11 @@ HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-:]{0,253}[A-Za-z0-9])?$")
 async def lifespan(app: FastAPI):
     db.init()
     kb_seed.seed_once()
+    workflows.init()
+    try:
+        routes_docs.migrate_editors()
+    except Exception:  # noqa: BLE001 - a failed tidy-up must never stop the server from starting
+        logger.exception("Could not convert old documentation pages")
     plugins.reload_python()
     ops.start_scheduler()
     if not db.one("SELECT 1 FROM users LIMIT 1"):
@@ -81,7 +86,7 @@ async def connect_error(_, e):
 
 @app.exception_handler(ad.ADError)
 async def ad_error(_, e):
-    return JSONResponse({"detail": public_message(e)}, status_code=502)
+    return JSONResponse({"detail": public_message(e)}, status_code=400 if isinstance(e, ad.ADInputError) else 502)
 
 
 @app.exception_handler(updater.UpdateError)
@@ -210,7 +215,8 @@ def login_mfa(body: MfaLoginIn, request: Request):
 
 @app.get("/api/auth/me")
 def me(user: dict = Depends(current_user)):
-    return {"username": user["username"], "role": user["role"], "version": __version__, "mfa_enabled": bool(user["mfa_enabled"]),
+    return {"username": user["username"], "role": user["role"], "level": roles.effective_level(user["role"]), "privs": sorted(roles.privs_of(user["role"])),
+            "version": __version__, "mfa_enabled": bool(user["mfa_enabled"]),
             "email": user["email"], "mfa_enroll_required": security.mfa_required_for(user) and not user["mfa_enabled"]}
 
 
@@ -233,7 +239,7 @@ def change_password(body: PwChange, user: dict = Depends(current_user)):
 class UserIn(BaseModel):
     username: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9_.\-]+$")
     password: Optional[str] = None
-    role: Literal["viewer", "technician", "admin"] = "viewer"
+    role: str = Field("viewer", pattern=r"^[a-z][a-z0-9_-]{1,31}$")
     email: Optional[str] = None
 
     @field_validator("email")
@@ -252,6 +258,14 @@ def users(user: dict = Depends(require("admin"))):
     return db.q("SELECT id,username,role,email,disabled,created,last_login,mfa_enabled FROM users ORDER BY username")
 
 
+def _check_assignable(actor: dict, role: str) -> None:
+    """A role can only be given if it exists and carries no privilege the person giving it lacks (no promoting yourself or others past your own access)."""
+    if not roles.is_valid_role(role):
+        raise HTTPException(400, "Unknown role")
+    if not roles.privs_of(role) <= roles.privs_of(actor["role"]):
+        raise HTTPException(403, "You cannot give a role that has more privileges than yours")
+
+
 @app.post("/api/users")
 def create_user(body: UserIn, user: dict = Depends(require("admin"))):
     if not body.password:
@@ -259,6 +273,8 @@ def create_user(body: UserIn, user: dict = Depends(require("admin"))):
     security.check_password_policy(body.password)
     if db.one("SELECT 1 FROM users WHERE username=?", (body.username,)):
         raise HTTPException(409, "Username exists")
+    _check_assignable(user, body.role)
+    _check_assignable(user, body.role)
     uid = db.insert("users", username=body.username, pw_hash=security.hash_password(body.password), role=body.role,
                     email=body.email, created=now())
     log(user, "user_create", body.username, body.role)
@@ -270,8 +286,9 @@ def edit_user(uid: int, body: UserIn, user: dict = Depends(require("admin"))):
     target = db.one("SELECT * FROM users WHERE id=?", (uid,))
     if not target:
         raise HTTPException(404, "Not found")
-    if target["username"] == user["username"] and (body.role != "admin" or body.disabled):
+    if target["username"] == user["username"] and (roles.effective_level(body.role) < roles.effective_level(user["role"]) or body.disabled):
         raise HTTPException(400, "You cannot demote or disable yourself")
+    _check_assignable(user, body.role)
     vals = dict(role=body.role, email=body.email, disabled=int(body.disabled))
     if body.password:
         security.check_password_policy(body.password)
@@ -574,13 +591,13 @@ class ActionIn(BaseModel):
 
 
 @app.post("/api/devices/{dev_id}/actions/{action}")
-def run_action(dev_id: int, action: str, body: ActionIn, user: dict = Depends(current_user)):
+def run_action(dev_id: int, action: str, body: ActionIn, request: Request, user: dict = Depends(current_user)):
     d = dev_or_404(dev_id)
     spec = actions.ACTIONS.get(action)
     if not spec or d["os_family"] not in spec:
         raise HTTPException(404, "Unknown action")
-    if security.ROLES[user["role"]] < security.ROLES[spec["role"]]:
-        raise HTTPException(403, f"Requires {spec['role']} role")
+    if not security.rank_ok(user, spec["role"], request):
+        raise HTTPException(403, f"Requires {spec['role']} role" if user["role"] in security.ROLES else "Your role does not include this privilege")
     log(user, f"action:{action}", d["name"], json.dumps(body.params)[:300])
     r = actions.execute(d, action, {k: str(v) for k, v in body.params.items()})
     text = (r.out + (("\n" + r.err) if r.err else ""))[-20000:]
@@ -1159,8 +1176,6 @@ class ADActionIn(BaseModel):
 
 @app.post("/api/ad/users/{sam}/action")
 def ad_user_action(sam: str, body: ADActionIn, user: dict = Depends(require("technician"))):
-    if body.action in ("disable", "reset_password") and security.ROLES[user["role"]] < 2:
-        raise HTTPException(403, "Forbidden")
     log(user, f"ad:{body.action}", sam)  # never log the password
     return {"message": ad.user_action(sam, body.action, body.password, body.must_change)}
 
@@ -1185,6 +1200,81 @@ class GroupMemberIn(BaseModel):
 def ad_membership(body: GroupMemberIn, user: dict = Depends(require("admin"))):
     log(user, "ad:group_add" if body.add else "ad:group_remove", body.sam, body.group_dn)
     return {"message": ad.group_membership(body.sam, body.group_dn, body.add)}
+
+
+class ADUserIn(BaseModel):
+    sam: str = Field(min_length=1, max_length=20)
+    password: str = Field(min_length=12, max_length=128)
+    first: str = Field("", max_length=64)
+    last: str = Field("", max_length=64)
+    name: str = Field("", max_length=128)
+    mail: str = Field("", max_length=256)
+    department: str = Field("", max_length=128)
+    title: str = Field("", max_length=128)
+    ou: Optional[str] = Field(None, max_length=500)
+    enabled: bool = True
+    must_change: bool = True
+
+
+class ADUserPatch(BaseModel):
+    name: Optional[str] = Field(None, max_length=128)
+    first: Optional[str] = Field(None, max_length=64)
+    last: Optional[str] = Field(None, max_length=64)
+    mail: Optional[str] = Field(None, max_length=256)
+    department: Optional[str] = Field(None, max_length=128)
+    title: Optional[str] = Field(None, max_length=128)
+    phone: Optional[str] = Field(None, max_length=64)
+    description: Optional[str] = Field(None, max_length=256)
+
+
+class ADGroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field("", max_length=256)
+    scope: Literal["global", "universal", "domainlocal"] = "global"
+    security: bool = True
+    ou: Optional[str] = Field(None, max_length=500)
+
+
+class ADGroupPatch(BaseModel):
+    dn: str = Field(min_length=3, max_length=500)
+    description: str = Field("", max_length=256)
+
+
+@app.post("/api/ad/users")
+def ad_user_create(body: ADUserIn, user: dict = Depends(require("admin"))):
+    log(user, "ad:user_create", body.sam)  # never log the password
+    return {"message": ad.create_user(body.sam, body.password, body.first, body.last, body.name, body.mail, body.ou,
+                                      body.department, body.title, body.enabled, body.must_change)}
+
+
+@app.patch("/api/ad/users/{sam}")
+def ad_user_update(sam: str, body: ADUserPatch, user: dict = Depends(require("admin"))):
+    log(user, "ad:user_update", sam, ",".join(sorted(body.model_dump(exclude_none=True))))
+    return {"message": ad.update_user(sam, body.model_dump(exclude_none=True))}
+
+
+@app.delete("/api/ad/users/{sam}")
+def ad_user_delete(sam: str, user: dict = Depends(require("admin"))):
+    log(user, "ad:user_delete", sam)
+    return {"message": ad.delete_user(sam)}
+
+
+@app.post("/api/ad/groups")
+def ad_group_create(body: ADGroupIn, user: dict = Depends(require("admin"))):
+    log(user, "ad:group_create", body.name)
+    return {"message": ad.create_group(body.name, body.description, body.scope, body.security, body.ou)}
+
+
+@app.patch("/api/ad/groups")
+def ad_group_update(body: ADGroupPatch, user: dict = Depends(require("admin"))):
+    log(user, "ad:group_update", body.dn)
+    return {"message": ad.update_group(body.dn, body.description)}
+
+
+@app.delete("/api/ad/groups")
+def ad_group_delete(dn: str, user: dict = Depends(require("admin"))):
+    log(user, "ad:group_delete", dn)
+    return {"message": ad.delete_group(dn)}
 
 
 @app.get("/api/ad/computers")
@@ -1383,6 +1473,49 @@ def published_docs(slug: str, rest: str = ""):
     if not sp.get("pub_index"):
         headers["X-Robots-Tag"] = "noindex, nofollow"
     return FileResponse(shell, headers=headers)
+
+
+# --- interface languages: bundled packs in frontend/lang, plus any <data folder>/lang/<code>.json an admin drops in (those win)
+_LANG_CODE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
+
+
+def _lang_dirs():
+    return [DATA_DIR / "lang", Path(os.path.realpath(str(FRONTEND_DIR))) / "lang"]
+
+
+def _lang_meta(code: str, path: Path):
+    try:
+        d = json.loads(path.read_text("utf-8"))
+        if not isinstance(d, dict) or not isinstance(d.get("strings", {}), dict):
+            return None
+        return {"code": code, "name": str(d.get("name") or code)[:60], "rtl": bool(d.get("rtl")), "strings": len(d.get("strings") or {})}
+    except (OSError, ValueError):
+        return None
+
+
+@app.get("/lang/index.json", include_in_schema=False)
+def lang_index():
+    out: dict[str, dict] = {}
+    for d in reversed(_lang_dirs()):   # bundled first, data-folder packs replace or add
+        if d.is_dir():
+            for f in sorted(d.glob("*.json")):
+                if f.stem != "index" and _LANG_CODE.match(f.stem):
+                    m = _lang_meta(f.stem, f)
+                    if m:
+                        out[f.stem] = m
+    rows = sorted(out.values(), key=lambda m: (m["code"] != "en", m["name"].lower()))
+    return JSONResponse(rows, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/lang/{code}.json", include_in_schema=False)
+def lang_pack(code: str):
+    if not _LANG_CODE.match(code):
+        raise HTTPException(404, "Not found")
+    for d in _lang_dirs():
+        f = d / f"{code}.json"
+        if f.is_file() and _lang_meta(code, f):
+            return FileResponse(f, media_type="application/json", headers={"Cache-Control": "no-cache"})
+    raise HTTPException(404, "Not found")
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

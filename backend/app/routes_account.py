@@ -175,6 +175,7 @@ class Prefs(BaseModel):
     density: Optional[str] = Field(None, pattern=r"^(comfortable|compact)$")
     font: Optional[str] = Field(None, pattern=r"^(small|normal|large)$")
     sidebar: Optional[str] = Field(None, pattern=r"^(expanded|collapsed)$")
+    lang: Optional[str] = Field(None, pattern=r"^(auto|[a-z]{2,3}(-[A-Za-z]{2,4})?)$")   # interface language ("auto" = follow the browser)
 
 
 @router.get("/auth/prefs")

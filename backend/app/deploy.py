@@ -187,6 +187,10 @@ _links_lock = threading.Lock()
 
 
 def _server_url_for(address: str) -> str:
+    from . import config
+    pub = str(config.effective()["public_url"]["value"] or "").strip().rstrip("/")
+    if pub:  # the configured public address (domain or IP) always wins, so every link matches
+        return pub
     if HOST in ("127.0.0.1", "localhost", "::1"):
         raise UserError("Uploaded installers reach Windows devices by downloading from this server, but it only listens on 127.0.0.1. "
                         "Set the listen address to 0.0.0.0 under Settings, then Server (and restart), or use an https URL instead.")

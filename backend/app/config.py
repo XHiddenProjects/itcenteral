@@ -29,6 +29,7 @@ EDITABLE = {
     "log_level": ("ITCENTERAL_LOG_LEVEL", "INFO", str),
     "tls_cert": ("ITCENTERAL_TLS_CERT", "", str),
     "tls_key": ("ITCENTERAL_TLS_KEY", "", str),
+    "public_url": ("ITCENTERAL_PUBLIC_URL", "", str),  # the address (domain or IP) every link and command should use
 }
 
 

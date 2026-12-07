@@ -1,0 +1,4 @@
+Place names (city, region, country) are looked up offline from places.csv.gz and countries.json.
+They are derived from GeoNames (https://www.geonames.org/), licensed under Creative Commons Attribution 4.0
+(https://creativecommons.org/licenses/by/4.0/), via the reverse_geocoder and geonamescache packages' data files.
+No coordinates are ever sent to a third party to find a place name.

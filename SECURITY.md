@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 0.0.x, 0.0.11) | Yes |
+| Latest release (currently 0.0.x, 0.0.12) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
@@ -33,6 +33,13 @@ Installers are **unsigned** unless the maintainers configure code-signing secret
 - **Phone enrolment and app deployment:** the enrolment link and QR code carry a random single-purpose token (`mde_`), stored hashed, expiring, revocable and rate limited; each phone then gets its own check-in token (`mdt_`). Treat the link like a password until it is used. The iOS web-clip profile is **unsigned** (iOS shows "Not Signed"), and installing an IPA needs HTTPS and a properly signed IPA.
 - **GPS reporter:** the Windows and Linux reporters keep a per-device report token (`gpt_`, hashed on the server) in a file that local users of that computer can read; it can only submit that device's location. Location services are forced on through OS policy where the platform allows it, and tell the people being tracked. Phones only report while the tracking page is open; macOS needs CoreLocationCLI. Locking is best effort.
 - **Privileges and software actions:** read-only views run without root/administrator; Windows updates run as a one-time SYSTEM scheduled task; update/uninstall of software is admin-only and written to the audit log.
+- **Custom roles:** a custom role is the read-only baseline plus ticked privileges. An administrator can only grant privileges they hold themselves, routes without a privilege mapping are denied to non-admins, and role changes are audited.
+- **Workflows:** only users with `workflows.manage` can create or edit flows; running one needs `workflows.run`. A flow's action steps use the same privilege checks as the matching manual action, approval steps record who answered, and flows cannot trigger on their own events (no recursion).
+- **Code and document rendering:** Markdown, HTML and BBCode are sanitised by rebuilding the DOM from allow-lists (no author text reaches `innerHTML`); Prism only highlights text content already in the page.
+- **Active Directory changes:** creating, editing and deleting users and groups is admin-only (`ad.directory`), audited without passwords, limited to the configured base DN, and refuses built-in or privileged accounts and groups and the account ITCenteral binds with. Passwords are only set over LDAPS.
+- **GPS reporter off-switch:** when the GPS plugin is turned off the server answers reporters with `410 Gone` and each reporter removes its own scheduled task, timer or launch daemon. A device that is offline stays installed until it next reaches the server; remove it manually with the uninstall script if needed.
+- **Firewall and certificates:** installers add one inbound rule for the default port (Windows: private and domain profiles; Linux: ufw or firewalld when active) after removing any earlier rule. Opening the port only matters if you change the listen address from `127.0.0.1`; use HTTPS and a strong admin password before doing so. Regenerating the self-signed certificate replaces the old key and certificate files; restart the server to use the new one.
+- **Language packs:** packs are static JSON text inserted as text nodes (never HTML); a pack in the data folder can only change wording.
 - **Content-Security-Policy:** scripts, connections and frames stay restricted to the application itself. The only external host ever added is `tile.openstreetmap.org` for images, and only while the GPS plugin is enabled. Turn the plugin off, or block that host, if viewers must not contact OpenStreetMap.
 - **Vault key:** secrets are sealed with `vault.key` in the data folder. If the key is lost or replaced, stored credentials cannot be read and must be entered again; ITCenteral reports this as a clear error rather than a crash. Back up `vault.key` with the database.
 - **Diagrams:** Mermaid runs in `loose` mode so its full syntax works. The rendered SVG is sanitised before display, and the CSP blocks inline scripts, but treat diagrams in documents from untrusted authors as you would any rich content.

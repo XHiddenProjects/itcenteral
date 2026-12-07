@@ -67,7 +67,7 @@ def discover() -> dict[str, dict]:
     return found
 
 
-RENAMED = {"theme-ocean": "theme-swapper"}   # plugin ids that changed; an installation that enabled the old one keeps its theme
+RENAMED: dict[str, str] = {}   # plugin ids that changed (old id -> new id)
 
 
 def enabled_ids() -> set[str]:

@@ -95,9 +95,9 @@ def test_docs_password_protection(client, admin, viewer):
 
 def test_docs_versions_and_conflict(client, admin):
     sid = client.post("/api/docs/spaces", headers=admin, json={"name": "Wiki"}).json()["id"]
-    p = client.post("/api/docs/pages", headers=admin, json={"space_id": sid, "title": "A", "editor": "blocks", "body": "x"}).json()["id"]
+    p = client.post("/api/docs/pages", headers=admin, json={"space_id": sid, "title": "A", "editor": "html", "body": "x"}).json()["id"]
     cur = client.get(f"/api/docs/pages/{p}", headers=admin).json()
-    body = {"title": "A", "body": "v2", "editor": "blocks", "blocks": [{"id": "1", "type": "text", "text": "v2"}], "tags": "", "parent_id": None, "base_version": cur["version"]}
+    body = {"title": "A", "body": "v2", "editor": "html", "blocks": None, "tags": "", "parent_id": None, "base_version": cur["version"]}
     assert client.put(f"/api/docs/pages/{p}", headers=admin, json=body).status_code == 200
     assert client.put(f"/api/docs/pages/{p}", headers=admin, json=body).status_code == 409  # stale base_version
     assert len(client.get(f"/api/docs/pages/{p}/versions", headers=admin).json()) >= 1
@@ -382,12 +382,34 @@ def test_unreadable_secret_is_a_clear_error_not_a_crash(client, admin, monkeypat
     assert r.status_code == 400 and "vault.key" in r.json()["detail"]
 
 
+def test_places_lookup_is_offline_and_names_the_city():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gps_places_t", __import__("pathlib").Path(__file__).resolve().parents[1] / "plugins" / "gps" / "places.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    assert m.lookup(51.5072, -0.1276)["text"] == "London, England, United Kingdom"
+    assert m.lookup(37.77, -122.42)["text"].endswith("California, United States")
+    assert m.lookup(0, -30) is None  # open ocean
+
+
+def test_old_doc_editors_become_markdown(client, admin):
+    from app import db, routes_docs
+    sp = client.post("/api/docs/spaces", headers=admin, json={"name": "mig", "slug": "mig"}).json()["id"]
+    pid = db.run("INSERT INTO doc_pages(space_id,title,body,editor,created,updated) VALUES(?,?,?,?,?,?)", (sp, "d", "graph TD\nA-->B", "diagram", 1, 1))
+    routes_docs.migrate_editors()
+    row = db.one("SELECT body, editor FROM doc_pages WHERE title='d' AND space_id=?", (sp,))
+    assert row["editor"] == "markdown" and row["body"].startswith("```mermaid")
+
+
 def test_enrolment_urls_and_enrol(client, admin, viewer):
     assert client.get("/api/enroll/urls", headers=viewer).status_code == 403
-    r = client.get("/api/enroll/urls", headers={**admin, "Host": "itc.corp.example:8443"}).json()
-    assert r["urls"][0] == "http://itc.corp.example:8443" and "listens_on_loopback" in r
-    loop = client.get("/api/enroll/urls", headers={**admin, "Host": "127.0.0.1:8787"}).json()
-    assert not any("127.0.0.1" in u for u in loop["urls"])  # a loopback address is useless to other machines
+    r = client.get("/api/enroll/urls", headers={**admin, "Host": "evil.example:1"}).json()
+    assert "evil.example" not in json.dumps(r) and r["urls"][0] == r["base"] and "listens_on_loopback" in r  # links never come from the Host header
+    body = {"host": "127.0.0.1", "port": 8787, "session_hours": 8, "workers": 1}
+    assert client.put("/api/settings/server", headers=admin, json={**body, "public_url": "https://itc.example.com/"}).status_code == 200
+    assert client.get("/api/server/base", headers=viewer).json()["base"] == "https://itc.example.com"
+    assert client.get("/api/enroll/urls", headers=admin).json()["urls"][0] == "https://itc.example.com"
+    assert client.put("/api/settings/server", headers=admin, json={**body, "public_url": "javascript:x"}).status_code == 400
+    client.put("/api/settings/server", headers=admin, json={**body, "public_url": ""})
     tok = client.post("/api/enroll/token", headers=admin).json()["token"]
     assert client.post("/api/enroll", json={"token": "wrong", "name": "x", "os_family": "linux"}).status_code == 403
     assert tok.startswith("enr_")
@@ -584,19 +606,24 @@ def test_gps_plugin(client, admin, viewer, tech):
     assert client.post(f"/api/x/gps/devices/{pc}/reporter", headers=admin, json={"server": "javascript:alert(1)"}).status_code == 400
     assert client.post(f"/api/x/gps/devices/{pc}/reporter", headers=admin, json={"server": "http://10.0.0.5:8787/'; rm -rf /"}).status_code == 400
     rep = client.post(f"/api/x/gps/devices/{pc}/reporter", headers=admin, json={"server": "http://10.0.0.5:8787"}).json()
-    assert rep["command"].startswith("irm ") and rep["token"] in rep["command"] and not rep["pushed"]
+    assert rep["command"].startswith("irm ") and rep["command"].endswith("|iex") and rep["token"] not in rep["command"] and len(rep["command"]) < 90 and not rep["pushed"]
     security._fail.clear()
-    assert client.get("/api/pub/gps/install?os=windows&server=http%3A%2F%2F10.0.0.5%3A8787").status_code == 401
-    inst = client.get("/api/pub/gps/install?os=windows&server=http%3A%2F%2F10.0.0.5%3A8787", headers={"X-Device-Token": rep["token"]})
+    assert client.get("/api/pub/gps/install/AAAAAAAAAA").status_code == 404
+    code = rep["command"].split("/")[-1].split("|")[0]
+    inst = client.get(f"/api/pub/gps/install/{code}")
     assert inst.status_code == 200 and "Register-ScheduledTask" in inst.text and "lfsvc" in inst.text and rep["token"] not in inst.text
+    assert "Unregister-ScheduledTask" in inst.text and "wscript.exe" in inst.text  # earlier copies are removed first; the task runs hidden
+    assert client.get(f"/api/pub/gps/install/{code}").status_code == 404  # a code works once
+    assert "Remove-Item" in client.get("/api/pub/gps/uninstall/windows").text
     import base64, re as _re
     payload = _re.search(r"FromBase64String\('([^']+)'\)", inst.text).group(1)
     assert rep["token"] in base64.b64decode(payload).decode() and "LockWorkStation" in base64.b64decode(payload).decode()
     lx = client.post("/api/devices", headers=admin, json={"name": "gps-lx", "address": "10.77.12.36", "os_family": "linux"}).json()["id"]
     lt = client.post(f"/api/x/gps/devices/{lx}/reporter", headers=admin, json={"server": "https://itc.example.com"}).json()
-    assert lt["command"].startswith("curl ") and "| sudo sh" in lt["command"]
-    assert "geoclue" in client.get("/api/pub/gps/install?os=linux&server=https%3A%2F%2Fitc.example.com", headers={"X-Device-Token": lt["token"]}).text
-    assert client.get("/api/pub/gps/install?os=android&server=https%3A%2F%2Fitc.example.com", headers={"X-Device-Token": lt["token"]}).status_code == 400
+    assert lt["command"].startswith("curl ") and lt["command"].endswith("|sudo sh")
+    lx_script = client.get("/api/pub/gps/install/" + lt["command"].split("/")[-1].split("|")[0]).text
+    assert "geoclue" in lx_script and "pkill -f" in lx_script
+    assert "mkdir" in base64.b64decode(_re.search(r"echo '([A-Za-z0-9+/=]+)' \| base64 -d", lx_script).group(1)).decode()  # the reporter takes a lock
     # anti-theft: the next report tells the device to lock
     assert client.post(f"/api/x/gps/devices/{did}/stolen", headers=tech, json={"stolen": True, "message": "Call 555"}).json()["stolen"]
     r = client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).json()
@@ -612,7 +639,7 @@ def test_gps_plugin(client, admin, viewer, tech):
     # plugin routes are not reachable once disabled
     client.put("/api/plugins/gps/enabled", headers=admin, json={"enabled": False})
     assert client.get("/api/x/gps/devices", headers=admin).status_code == 404
-    assert client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).status_code == 404
+    assert client.post("/api/pub/gps/report", headers={"X-Device-Token": tok}, json={}).status_code == 410
     assert client.get("/plugin-assets/gps/track.html").status_code == 404
     assert _img_hosts(client.get("/")) == []
 
@@ -734,3 +761,173 @@ def test_software_actions(client, admin, tech):
     db.insert("findings", device_id=d, kind="vuln", ref="CVE-1", title="t", severity="high", package="htop", installed="3.0", fixed="3.2", status="open")
     row = [r for r in client.get(f"/api/devices/{d}/software", headers=admin).json() if r["name"] == "htop"][0]
     assert row["fix"] == "3.2"
+
+
+def test_custom_roles_grant_only_what_is_ticked(client, admin, tech):
+    from app import security
+    r = client.get("/api/roles", headers=admin).json()
+    assert {x["name"] for x in r["roles"]} >= {"viewer", "technician", "admin"} and any(p["id"] == "devices.manage" for p in r["privileges"])
+    assert client.get("/api/roles", headers=tech).status_code == 403
+    assert client.post("/api/roles", headers=admin, json={"name": "admin", "privs": []}).status_code == 409
+    assert client.post("/api/roles", headers=admin, json={"name": "x1", "privs": ["nope"]}).status_code == 400
+    rid = client.post("/api/roles", headers=admin, json={"name": "helpdesk-only", "description": "tickets", "privs": ["helpdesk.manage", "kb.edit"]}).json()["id"]
+    assert client.post("/api/users", headers=admin, json={"username": "hdesk", "password": "Correct-Horse-9!", "role": "helpdesk-only"}).status_code == 200
+    assert client.post("/api/users", headers=admin, json={"username": "ghost", "password": "Correct-Horse-9!", "role": "nosuch"}).status_code == 400
+    security._fail.clear()
+    tok = client.post("/api/auth/login", json={"username": "hdesk", "password": "Correct-Horse-9!"}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    me = client.get("/api/auth/me", headers=h).json()
+    assert me["role"] == "helpdesk-only" and "helpdesk.manage" in me["privs"] and me["level"] == 1
+    assert client.get("/api/devices", headers=h).status_code == 200  # read access is the baseline
+    assert client.post("/api/tickets", headers=h, json={"title": "t", "description": "d"}).status_code in (200, 201)
+    assert client.post("/api/devices", headers=h, json={"name": "n", "address": "10.9.9.9", "os_family": "linux"}).status_code == 403
+    assert client.get("/api/users", headers=h).status_code == 403
+    assert client.post("/api/roles", headers=h, json={"name": "evil", "privs": []}).status_code == 403
+    assert client.delete(f"/api/roles/{rid}", headers=admin).status_code == 409  # still in use
+    assert client.put(f"/api/roles/{rid}", headers=admin, json={"name": "helpdesk-only", "privs": ["helpdesk.manage", "devices.manage"]}).status_code == 200
+    assert client.post("/api/devices", headers=h, json={"name": "n", "address": "10.9.9.9", "os_family": "linux"}).status_code in (200, 201, 400, 409)  # allowed now: it got past authorisation
+
+
+def test_workflow_manual_run_with_approval(client, admin, tech):
+    import time
+    meta = client.get("/api/workflows/meta", headers=tech).json()
+    assert "approval" in meta["steps"] and "device.offline" in meta["events"]
+    assert client.post("/api/workflows", headers=tech, json={"name": "x", "steps": [{"type": "notify", "message": "m"}]}).status_code == 403
+    assert client.post("/api/workflows", headers=admin, json={"name": "bad", "steps": []}).status_code in (400, 422)
+    wid = client.post("/api/workflows", headers=admin, json={"name": "Patch window", "trigger": "manual", "steps": [
+        {"type": "notify", "message": "starting"}, {"type": "approval", "message": "Go ahead?"},
+        {"type": "ticket", "title": "Patched", "priority": "low"}]}).json()["id"]
+    rid = client.post(f"/api/workflows/{wid}/run", headers=tech).json()["run_id"]
+    for _ in range(50):
+        run = client.get(f"/api/workflows/runs/{rid}", headers=tech).json()
+        if run["status"] == "waiting":
+            break
+        time.sleep(0.1)
+    assert run["status"] == "waiting" and run["waiting_for"] == "Go ahead?"
+    assert client.post(f"/api/workflows/{wid}/run", headers=tech).status_code == 400  # one run at a time
+    assert client.post(f"/api/workflows/runs/{rid}/approve", headers=tech, json={"note": "ok"}).status_code == 200
+    for _ in range(50):
+        run = client.get(f"/api/workflows/runs/{rid}", headers=tech).json()
+        if run["status"] == "done":
+            break
+        time.sleep(0.1)
+    assert run["status"] == "done" and "ticket #" in run["log"] and "Approved by" in run["log"]
+    # a run can be rejected, and a workflow is checked against what its author may do
+    rid2 = client.post(f"/api/workflows/{wid}/run", headers=tech).json()["run_id"]
+    for _ in range(50):
+        if client.get(f"/api/workflows/runs/{rid2}", headers=tech).json()["status"] == "waiting":
+            break
+        time.sleep(0.1)
+    assert client.post(f"/api/workflows/runs/{rid2}/reject", headers=tech, json={}).status_code == 200
+    assert client.get(f"/api/workflows/runs/{rid2}", headers=tech).json()["status"] == "rejected"
+    rid_role = client.post("/api/roles", headers=admin, json={"name": "wf-author", "privs": ["workflows.manage"]}).json()["id"]
+    client.post("/api/users", headers=admin, json={"username": "wfa", "password": "Correct-Horse-9!", "role": "wf-author"})
+    from app import security
+    security._fail.clear()
+    h = {"Authorization": "Bearer " + client.post("/api/auth/login", json={"username": "wfa", "password": "Correct-Horse-9!"}).json()["token"]}
+    r = client.post("/api/workflows", headers=h, json={"name": "esc", "steps": [{"type": "ticket", "title": "t"}]})
+    assert r.status_code == 400 and "privilege" in r.json()["detail"].lower()
+
+
+class _FakeAD:
+    """Stands in for an ldap3 connection: records writes and answers the few searches the AD code makes."""
+    def __init__(self, existing=None):
+        self.calls, self.tls_started, self.result, self.existing = [], True, {"description": "x", "message": ""}, existing or {}
+        self.extend = type("E", (), {"microsoft": self})()
+
+    def add(self, dn, cls, attrs):
+        self.calls.append(("add", dn, attrs)); return True
+
+    def modify(self, dn, mods):
+        self.calls.append(("modify", dn, mods)); return True
+
+    def delete(self, dn):
+        self.calls.append(("delete", dn)); return True
+
+    def modify_password(self, dn, pw):
+        self.calls.append(("password", dn)); return True
+
+    def unbind(self):
+        pass
+
+
+def test_active_directory_create_update_delete(client, admin, tech, monkeypatch):
+    from app import ad
+    fake = _FakeAD()
+    monkeypatch.setattr(ad, "connect", lambda: fake)
+    monkeypatch.setattr(ad, "get_config", lambda: {"base_dn": "DC=corp,DC=example,DC=com", "use_ssl": True, "bind_user": "svc-itc@corp.example.com"})
+    found = {}
+    monkeypatch.setattr(ad, "_search", lambda c, flt, attrs, limit=500, base=None: found.get(flt.split("=", 1)[0] + str(bool(base)), found.get("any", [])))
+
+    body = {"sam": "jdoe", "password": "Correct-Horse-9!", "first": "Jane", "last": "Doe", "mail": "j@corp.example.com"}
+    assert client.post("/api/ad/users", headers=tech, json=body).status_code == 403            # technicians may not create accounts
+    r = client.post("/api/ad/users", headers=admin, json=body)
+    assert r.status_code == 200, r.text
+    kinds = [c[0] for c in fake.calls]
+    assert kinds == ["add", "password", "modify", "modify"]                                    # add disabled -> password -> enable -> must change
+    assert fake.calls[0][1] == "CN=Jane Doe,CN=Users,DC=corp,DC=example,DC=com" and fake.calls[0][2]["userPrincipalName"] == "jdoe@corp.example.com"
+    assert "Correct-Horse-9!" not in json.dumps(client.get("/api/audit", headers=admin).json())  # password never reaches the audit log
+
+    assert client.post("/api/ad/users", headers=admin, json={**body, "sam": "bad name!"}).status_code == 400
+    assert client.post("/api/ad/users", headers=admin, json={**body, "password": "short"}).status_code == 422
+    assert client.post("/api/ad/users", headers=admin, json={**body, "sam": "x1", "ou": "OU=Evil,DC=other,DC=com"}).status_code == 400   # outside base DN
+
+    # a failed password step must not leave an account behind
+    fake.calls.clear(); fake.modify_password = lambda dn, pw: False
+    assert client.post("/api/ad/users", headers=admin, json={**body, "sam": "jdoe2"}).status_code == 502
+    assert fake.calls[-1][0] == "delete"
+    fake.modify_password = lambda dn, pw: True
+
+    # update / delete: protected and privileged accounts are refused
+    found["any"] = [{"dn": "CN=Jane Doe,CN=Users,DC=corp,DC=example,DC=com", "attributes": {"sAMAccountName": "jdoe", "userAccountControl": 512}}]
+    fake.calls.clear()
+    assert client.patch("/api/ad/users/jdoe", headers=admin, json={"title": "Engineer", "department": ""}).status_code == 200
+    assert fake.calls[0][0] == "modify" and "title" in fake.calls[0][2]
+    assert client.patch("/api/ad/users/jdoe", headers=admin, json={}).status_code == 400
+    assert client.patch("/api/ad/users/jdoe", headers=tech, json={"title": "x"}).status_code == 403
+    assert client.delete("/api/ad/users/jdoe", headers=admin).status_code == 200 and fake.calls[-1][0] == "delete"
+    assert client.delete("/api/ad/users/Administrator", headers=admin).status_code == 400
+    assert client.delete("/api/ad/users/svc-itc", headers=admin).status_code == 400          # the account ITCenteral binds with
+    found["any"] = [{"dn": "CN=Boss,CN=Users,DC=corp,DC=example,DC=com", "attributes": {"sAMAccountName": "boss", "adminCount": 1}}]
+    assert client.delete("/api/ad/users/boss", headers=admin).status_code == 400
+
+    # groups
+    found.clear(); fake.calls.clear()
+    assert client.post("/api/ad/groups", headers=admin, json={"name": "Helpdesk Team", "description": "Tier 1", "scope": "global"}).status_code == 200
+    assert fake.calls[0][2]["groupType"] == -2147483646
+    assert client.post("/api/ad/groups", headers=admin, json={"name": "Domain Admins"}).status_code == 400
+    assert client.post("/api/ad/groups", headers=admin, json={"name": "a=b,c"}).status_code == 400
+    gdn = "CN=Helpdesk Team,CN=Users,DC=corp,DC=example,DC=com"
+    found["any"] = [{"dn": gdn, "attributes": {"cn": "Helpdesk Team"}}]
+    assert client.patch("/api/ad/groups", headers=admin, json={"dn": gdn, "description": "Tier 1 & 2"}).status_code == 200
+    assert client.delete("/api/ad/groups", headers=admin, params={"dn": gdn}).status_code == 200
+    assert client.delete("/api/ad/groups", headers=admin, params={"dn": "CN=x,DC=evil,DC=com"}).status_code == 400
+    found["any"] = [{"dn": gdn, "attributes": {"cn": "Domain Admins"}}]
+    assert client.delete("/api/ad/groups", headers=admin, params={"dn": gdn}).status_code == 400
+    found["any"] = [{"dn": gdn, "attributes": {"cn": "Ops", "objectSid": "S-1-5-21-1-2-3-512"}}]
+    assert client.delete("/api/ad/groups", headers=admin, params={"dn": gdn}).status_code == 400   # well-known RID < 1000
+
+
+def test_tls_generate_replaces_existing_files(tmp_path, monkeypatch):
+    from app import tlsgen
+    monkeypatch.setattr(tlsgen, "TLS_DIR", tmp_path / "tls")
+    (tmp_path / "tls").mkdir()
+    (tmp_path / "tls" / "itcenteral-20200101-000000.crt").write_text("old")
+    a = tlsgen.generate(["localhost", "10.0.0.5"])
+    b = tlsgen.generate(["localhost", "10.0.0.5"])                     # second run must not fail because the files already exist
+    assert a["tls_cert"] == b["tls_cert"] and a["sha256"] != b["sha256"]
+    assert sorted(p.name for p in (tmp_path / "tls").iterdir()) == ["itcenteral.crt", "itcenteral.key"]
+    assert (tmp_path / "tls" / "itcenteral.key").stat().st_mode & 0o077 == 0
+
+
+def test_gps_reporter_removes_itself_when_plugin_is_off(client, admin):
+    client.put("/api/plugins/gps/enabled", headers=admin, json={"enabled": False})
+    r = client.post("/api/pub/gps/report", headers={"X-Device-Token": "gpt_" + "a" * 40}, json={})
+    assert r.status_code == 410
+    import sys; sys.path.insert(0, "plugins/gps"); import reporter
+    for o in ("windows", "linux", "macos"):
+        txt = reporter.build(o, "https://x.example:8787", "gpt_" + "b" * 40)
+        import base64, re
+        m = re.search(r"'([A-Za-z0-9+/=]{200,})'", txt)
+        body = base64.b64decode(m.group(1)).decode() if m else txt
+        assert "410" in body

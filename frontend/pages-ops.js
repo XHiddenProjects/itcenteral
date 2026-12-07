@@ -97,7 +97,7 @@ Object.assign(OD.acts, {
   'dev-mobile': async () => {
     let urls = []; try { urls = (await api('/enroll/urls')).urls || []; } catch (e) { /* use this page's address */ }
     const m = OD.modal({ title: 'Connect a phone or tablet', wide: true, ok: 'Create link', cancel: 'Close', body: `<p class="muted">Create a link and QR code. The person opens it on their phone, names the device and taps Connect — no app store, no typing of tokens. Several phones can use the same link until it expires.</p>
-        ${field('Server address the phone will use', 'server', { req: true, v: 'required', value: urls[0] || location.origin, ph: 'https://itc.example.com' })}
+        ${field('Server address the phone will use', 'server', { req: true, v: 'required', value: urls[0] || await OD.base(), ph: 'https://itc.example.com' })}
         ${field('Link is valid for', 'hours', { value: '24', opts: [['1', '1 hour'], ['24', '1 day'], ['72', '3 days'], ['168', '7 days']] })}
         <p class="muted">Phones need to reach this address; browsers only allow “Install app” over HTTPS.</p><div data-out></div>`,
       onOk: async ov => {
