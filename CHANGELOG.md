@@ -32,7 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Security
 
-- CodeQL "DOM text reinterpreted as HTML" (`md.js`) fixed: author content is parsed with `DOMParser` and rebuilt from allow-lists; no `innerHTML` from document text.
+- CodeQL "DOM text reinterpreted as HTML" (`md.js`) fixed: author content and diagram SVG now pass through vendored DOMPurify 3.2.6 (MPL-2.0 / Apache-2.0) and are then rebuilt from allow-lists; no `innerHTML` from document text.
 - Custom roles cannot grant privileges the acting administrator lacks, and unmapped admin routes are denied by default.
 - Plugin routes of a disabled plugin return 410 to device agents rather than leaking whether a route exists; AD write operations are admin-only, audited (passwords never logged) and restricted to the configured base DN.
 

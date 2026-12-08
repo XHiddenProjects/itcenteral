@@ -65,7 +65,7 @@ MD.render = src => {
       const fence = m[2], buf = []; i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence)) buf.push(lines[i++]); i++;
       const code = buf.join('\n');
-      out.push(m[3].toLowerCase() === 'mermaid' ? `<div class="mermaid-box" data-src="${esc(code)}"><pre class="mermaid-src">${esc(code)}</pre></div>` : codeBlock(code, m[3])); continue;
+      out.push(m[3].toLowerCase() === 'mermaid' ? `<pre class="mermaid">${esc(code)}</pre>` : codeBlock(code, m[3])); continue;
     }
     if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*$/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
@@ -105,7 +105,7 @@ MD.setDiagram = (box, text) => { mmSrc.set(box, String(text)); };
 function mountSvg(box, svg) {
   // Parsed as HTML so labels like <br> do not break parsing; Mermaid labels live in <foreignObject>, so it is kept, but everything
   // that can run code (scripts, frames, on* handlers, javascript: links) is removed before the SVG is attached.
-  const doc = new DOMParser().parseFromString(svg, 'text/html'), el = doc.body.querySelector('svg');
+  const body = DOMPurify.sanitize(String(svg), { RETURN_DOM: true, USE_PROFILES: { svg: true, svgFilters: true, html: true }, ADD_TAGS: ['foreignObject'], HTML_INTEGRATION_POINTS: { foreignobject: true } }), el = body.querySelector('svg');
   if (!el) throw new Error('Diagram could not be drawn');
   el.querySelectorAll('script,iframe,object,embed,link,meta,base,form,style[src],animate,set').forEach(n => n.remove());
   [el, ...el.querySelectorAll('*')].forEach(n => [...n.attributes].forEach(a => { if (/^on/i.test(a.name) || (/^(?:xlink:)?href$/i.test(a.name) && /^\s*(?:javascript|data):/i.test(a.value))) n.removeAttribute(a.name); }));
@@ -148,7 +148,7 @@ const diagramOpts = () => `<option value="">Insert diagram…</option>${Object.k
 
 
 /* ---------- sanitiser: everything shown from a document goes through here ----------
-   Text is parsed with DOMParser (which never runs scripts) and rebuilt element by element from an allow-list of tags,
+   Text is first cleaned by DOMPurify (vendored), then rebuilt and rebuilt element by element from an allow-list of tags,
    attributes, classes and CSS properties. Nothing the author typed is ever assigned to innerHTML. */
 const HTMLNS = 'http://www.w3.org/1999/xhtml', SVGNS = 'http://www.w3.org/2000/svg';
 const TAGS = new Set('a abbr b blockquote br caption code col colgroup dd del details div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol p pre q s samp section small span strong sub summary sup table tbody td tfoot th thead tr u ul'.split(' '));
@@ -198,8 +198,9 @@ function cleanNode(from, to) {
   }
 }
 MD.sanitize = html => {
-  const doc = new DOMParser().parseFromString('<!doctype html><body>' + String(html || ''), 'text/html');
-  const frag = document.createDocumentFragment(); cleanNode(doc.body, frag); return frag;
+  /* DOMPurify first (a second, independent filter that also parses the text without running anything), then our own allow-list rebuild */
+  const body = DOMPurify.sanitize(String(html || ''), { RETURN_DOM: true });
+  const frag = document.createDocumentFragment(); cleanNode(body, frag); return frag;
 };
 MD.mount = (el, html) => { el.replaceChildren(MD.sanitize(html)); };
 

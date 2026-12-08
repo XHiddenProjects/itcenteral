@@ -1,3 +1,4 @@
+import os
 """v0.0.6 features: names, MFA, API keys, docs protection, mobile MDM, lifecycle, server config, plugins, uploads, clean URLs."""
 import base64
 import io
@@ -917,7 +918,8 @@ def test_tls_generate_replaces_existing_files(tmp_path, monkeypatch):
     b = tlsgen.generate(["localhost", "10.0.0.5"])                     # second run must not fail because the files already exist
     assert a["tls_cert"] == b["tls_cert"] and a["sha256"] != b["sha256"]
     assert sorted(p.name for p in (tmp_path / "tls").iterdir()) == ["itcenteral.crt", "itcenteral.key"]
-    assert (tmp_path / "tls" / "itcenteral.key").stat().st_mode & 0o077 == 0
+    if os.name != "nt":  # Windows does not use POSIX permission bits
+        assert (tmp_path / "tls" / "itcenteral.key").stat().st_mode & 0o077 == 0
 
 
 def test_gps_reporter_removes_itself_when_plugin_is_off(client, admin):
