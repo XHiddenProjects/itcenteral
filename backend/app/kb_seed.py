@@ -85,7 +85,7 @@ Devices, **Add device**: operating system *Windows*, the IP address or name, pro
 
 ## If it fails
 
-- **"certificate is not trusted"**: the computer uses a self-signed certificate. Tick **Allow self-signed certificate** on the device (labs only), or install your CA certificate on the ITCenteral server.
+- **"certificate is not trusted"**: ITCenteral pins a Windows computer's WinRM certificate the first time it connects, so self-signed certificates normally just work. This message now means the certificate **changed** since then. Run the enrolment command on the computer again (it replaces the certificate and the server's copy), or open the device and choose **Trust new certificate**.
 - **"authentication failed"**: wrong username or password, or the account is not an administrator.
 - **"could not connect"**: the firewall blocks port 5986, or WinRM is not enabled.
 

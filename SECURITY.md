@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 0.0.x, 0.0.12) | Yes |
+| Latest release (currently 0.0.x, 0.0.13) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
@@ -39,6 +39,11 @@ Installers are **unsigned** unless the maintainers configure code-signing secret
 - **Active Directory changes:** creating, editing and deleting users and groups is admin-only (`ad.directory`), audited without passwords, limited to the configured base DN, and refuses built-in or privileged accounts and groups and the account ITCenteral binds with. Passwords are only set over LDAPS.
 - **GPS reporter off-switch:** when the GPS plugin is turned off the server answers reporters with `410 Gone` and each reporter removes its own scheduled task, timer or launch daemon. A device that is offline stays installed until it next reaches the server; remove it manually with the uninstall script if needed.
 - **Firewall and certificates:** installers add one inbound rule for the default port (Windows: private and domain profiles; Linux: ufw or firewalld when active) after removing any earlier rule. Opening the port only matters if you change the listen address from `127.0.0.1`; use HTTPS and a strong admin password before doing so. Regenerating the self-signed certificate replaces the old key and certificate files; restart the server to use the new one.
+- **WinRM certificate pinning:** for `winrm-https` the server stores the SHA-256 fingerprint of the device's certificate on first connect (trust on first use, same model as SSH host keys). Later connections must present the same certificate; a changed one is accepted only if it chains to a CA this server trusts, otherwise the connection is refused until the device is re-enrolled (the enrolment script reports its new fingerprint) or an administrator chooses *Trust new certificate*. Pins and re-pins are audited. TOFU cannot detect an attacker who is already in the middle on the very first connection; enrolling from the device itself avoids that, because the fingerprint arrives over the enrolment channel. "Skip certificate checks entirely" disables this protection for that device.
+- **Enrolment script privileges:** the Windows command must run as administrator because it changes the WinRM listener, certificate store and firewall. It restricts the new firewall rule to the server's IP when the enrolment URL is an IP address. Read the command before running it; it is shown in full in the dialog.
+- **Discovery:** probing uses short TCP connects, ARP-table lookups and the system `ping`; it sends nothing beyond that and only to addresses in the range you enter.
+- **Workflow history:** clearing runs needs the `workflows.manage` privilege and is audited; running and waiting runs cannot be cleared.
+- **Plugin language packs:** merged only while the plugin is enabled, plain text only, size-limited, and unable to replace core strings (so a plugin cannot re-label buttons such as "Delete").
 - **Language packs:** packs are static JSON text inserted as text nodes (never HTML); a pack in the data folder can only change wording.
 - **Content-Security-Policy:** scripts, connections and frames stay restricted to the application itself. The only external host ever added is `tile.openstreetmap.org` for images, and only while the GPS plugin is enabled. Turn the plugin off, or block that host, if viewers must not contact OpenStreetMap.
 - **Vault key:** secrets are sealed with `vault.key` in the data folder. If the key is lost or replaced, stored credentials cannot be read and must be entered again; ITCenteral reports this as a clear error rather than a crash. Back up `vault.key` with the database.

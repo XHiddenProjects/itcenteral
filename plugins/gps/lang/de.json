@@ -1,0 +1,24 @@
+{
+ "name": "Deutsch",
+ "strings": {
+  "GPS & anti-theft": "GPS & Diebstahlschutz",
+  "Device locations": "Gerätestandorte",
+  "Fit devices": "An Geräte anpassen",
+  "Selected device": "Ausgewähltes Gerät",
+  "Last check-in": "Letzte Meldung",
+  "Last fix": "Letzter Standort",
+  "Accuracy": "Genauigkeit",
+  "Position": "Position",
+  "Set location": "Standort festlegen",
+  "Mark stolen": "Als gestohlen markieren",
+  "Mark recovered": "Als wiedergefunden markieren",
+  "Remove reporter": "Melder entfernen",
+  "Tracking page": "Tracking-Seite",
+  "Run on the device": "Auf dem Gerät ausführen",
+  "Server address the device will use": "Serveradresse, die das Gerät verwendet",
+  "Report from your own script or MDM": "Aus eigenem Skript oder MDM melden",
+  "Marked stolen": "Als gestohlen markiert",
+  "Marked recovered": "Als wiedergefunden markiert",
+  "Reporter removed": "Melder entfernt"
+ }
+}

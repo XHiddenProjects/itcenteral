@@ -105,7 +105,7 @@ async def unhandled(request: Request, e: Exception):
 def pub_device(d: dict, full: bool = False) -> dict:
     info = json.loads(d.get("info") or "{}")
     out = {k: d[k] for k in ("id", "name", "address", "os_family", "protocol", "port", "credential_id", "tags", "role", "host_key",
-                             "allow_insecure_tls", "use_sudo", "status", "last_seen", "last_scan", "notes", "managed_by")}
+                             "allow_insecure_tls", "tls_pin", "use_sudo", "status", "last_seen", "last_scan", "notes", "managed_by")}
     out["mobile"] = d["os_family"] in mobile.MOBILE_FAMILIES
     err = None
     if d.get("last_error"):
@@ -456,6 +456,7 @@ def edit_device(dev_id: int, body: DeviceIn, user: dict = Depends(require("techn
     vals = _norm_device(body, dev_id)
     if vals["address"] != d["address"]:
         vals["host_key"] = None  # re-pin on next connect
+        vals["tls_pin"] = None
     if vals["os_family"] != d["os_family"] and (vals["os_family"] in mobile.MOBILE_FAMILIES) != (d["os_family"] in mobile.MOBILE_FAMILIES):
         raise HTTPException(400, "A device cannot switch between desktop/server and mobile. Add it as a new device instead.")
     if d["os_family"] in mobile.MOBILE_FAMILIES:
@@ -470,7 +471,7 @@ def edit_device(dev_id: int, body: DeviceIn, user: dict = Depends(require("techn
 @app.post("/api/devices/{dev_id}/clear-hostkey")
 def clear_hostkey(dev_id: int, user: dict = Depends(require("admin"))):
     d = dev_or_404(dev_id)
-    db.update("devices", dev_id, host_key=None)
+    db.update("devices", dev_id, host_key=None, tls_pin=None)  # SSH host key and WinRM certificate are both re-trusted on the next connect
     log(user, "hostkey_clear", d["name"])
     return {"ok": True}
 
@@ -1503,6 +1504,9 @@ def lang_index():
                     m = _lang_meta(f.stem, f)
                     if m:
                         out[f.stem] = m
+    for c, pk in plugins.lang_packs().items():     # a plugin may also bring a whole new language
+        if c not in out and pk["strings"]:
+            out[c] = {"code": c, "name": pk["name"] or c, "rtl": pk["rtl"], "strings": len(pk["strings"])}
     rows = sorted(out.values(), key=lambda m: (m["code"] != "en", m["name"].lower()))
     return JSONResponse(rows, headers={"Cache-Control": "no-cache"})
 
@@ -1511,11 +1515,19 @@ def lang_index():
 def lang_pack(code: str):
     if not _LANG_CODE.match(code):
         raise HTTPException(404, "Not found")
+    base = None
     for d in _lang_dirs():
         f = d / f"{code}.json"
         if f.is_file() and _lang_meta(code, f):
-            return FileResponse(f, media_type="application/json", headers={"Cache-Control": "no-cache"})
-    raise HTTPException(404, "Not found")
+            base = json.loads(f.read_text("utf-8"))
+            break
+    extra = plugins.lang_packs(code).get(code)
+    if base is None and not extra:
+        raise HTTPException(404, "Not found")
+    base = base or {"name": extra["name"] or code, "rtl": extra["rtl"], "strings": {}}
+    if extra:   # enabled plugins' and themes' text fills in what the core pack does not have; it can never replace core wording
+        base["strings"] = {**extra["strings"], **(base.get("strings") or {})}
+    return JSONResponse(base, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/{full_path:path}", include_in_schema=False)

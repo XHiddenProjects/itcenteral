@@ -1,0 +1,24 @@
+{
+ "name": "Français",
+ "strings": {
+  "GPS & anti-theft": "GPS et antivol",
+  "Device locations": "Emplacements des appareils",
+  "Fit devices": "Ajuster aux appareils",
+  "Selected device": "Appareil sélectionné",
+  "Last check-in": "Dernière connexion",
+  "Last fix": "Dernière position",
+  "Accuracy": "Précision",
+  "Position": "Position",
+  "Set location": "Définir l'emplacement",
+  "Mark stolen": "Marquer comme volé",
+  "Mark recovered": "Marquer comme récupéré",
+  "Remove reporter": "Supprimer le rapporteur",
+  "Tracking page": "Page de suivi",
+  "Run on the device": "Exécuter sur l'appareil",
+  "Server address the device will use": "Adresse du serveur que l'appareil utilisera",
+  "Report from your own script or MDM": "Signaler depuis votre propre script ou MDM",
+  "Marked stolen": "Marqué comme volé",
+  "Marked recovered": "Marqué comme récupéré",
+  "Reporter removed": "Rapporteur supprimé"
+ }
+}

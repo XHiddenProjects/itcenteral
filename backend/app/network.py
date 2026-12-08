@@ -16,7 +16,7 @@ from . import names
 from .config import ALLOW_PUBLIC_SCAN
 from .errors import PublicError, UserError
 
-PROBE_PORTS = [22, 80, 135, 139, 443, 445, 548, 3389, 5985, 5986, 8080]
+PROBE_PORTS = [22, 80, 135, 139, 443, 445, 548, 3389, 5985, 5986, 8080, 21, 23, 53, 631, 7680, 9100, 62078]
 MAX_HOSTS = 4096
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-]{0,253}[A-Za-z0-9])?$")
 
@@ -37,18 +37,51 @@ def parse_scope(cidr: str) -> list[str]:
 
 
 def _open_ports(ip: str, ports: list[int], timeout: float) -> list[int]:
-    found = []
+    """TCP connect to every port at once (non-blocking + select), so a host that silently drops packets costs one timeout, not
+    one per port. A port that refuses the connection still proves the host is up, so it is reported as `alive` by the caller."""
+    import select
+    socks: dict[int, socket.socket] = {}
+    found: list[int] = []
     for p in ports:
-        s = socket.socket()
-        s.settimeout(timeout)
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setblocking(False)
         try:
-            if s.connect_ex((ip, p)) == 0:
-                found.append(p)
+            err = s.connect_ex((ip, p))
         except OSError:
-            pass
-        finally:
             s.close()
-    return found
+            continue
+        if err == 0:
+            found.append(p)
+            s.close()
+        else:
+            socks[s.fileno()] = (p, s)
+    deadline = time.time() + timeout
+    while socks and time.time() < deadline:
+        try:
+            _, w, _ = select.select([], [x[1] for x in socks.values()], [], max(0.0, deadline - time.time()))
+        except (OSError, ValueError):
+            break
+        for sk in w:
+            p, _s = socks.pop(sk.fileno())
+            try:
+                if sk.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0:
+                    found.append(p)
+            finally:
+                sk.close()
+    for _p, sk in socks.values():
+        sk.close()
+    return sorted(found)
+
+
+def ping(ip: str, timeout: float = 1.0) -> bool:
+    """One ICMP echo through the system ping (no raw sockets needed). False when ping is missing or the host stays silent."""
+    try:
+        sysn = platform.system()
+        cmd = (["ping", "-n", "1", "-w", str(int(timeout * 1000)), ip] if sysn == "Windows" else
+               ["ping", "-c", "1", "-W", str(max(1, int(round(timeout)))), ip] if sysn != "Darwin" else ["ping", "-c", "1", "-W", str(int(timeout * 1000)), ip])
+        return subprocess.run(cmd, capture_output=True, timeout=timeout + 3).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def neighbors() -> dict[str, str]:
@@ -90,31 +123,50 @@ def guess_os(ports: list[int]) -> str:
     return "Unknown" if not s else "Network device"
 
 
-def discover(cidr: str, timeout: float = 0.4, workers: int = 128, progress=None) -> list[dict]:
+def discover(cidr: str, timeout: float = 0.8, workers: int = 128, progress=None) -> list[dict]:
+    """Find hosts in a range. A host counts when it has an open TCP port, answers a ping, or is in this computer's ARP table after
+    the sweep (devices behind a firewall that drops every probe still answer ARP on the same network segment)."""
     hosts = parse_scope(cidr)
-    results = []
+    results: dict[str, dict] = {}
+    silent: list[str] = []
+
+    def name_of(ip):
+        try:
+            return names.short_name(socket.gethostbyaddr(ip)[0])  # just the computer name, never the domain
+        except OSError:
+            return ""
 
     def probe(ip):
         ports = _open_ports(ip, PROBE_PORTS, timeout)
         if not ports:
-            return None
-        try:
-            name = names.short_name(socket.gethostbyaddr(ip)[0])  # just the computer name, never the domain
-        except OSError:
-            name = ""
-        return {"address": ip, "hostname": name, "ports": ports, "os_guess": guess_os(ports)}
+            ports = _open_ports(ip, PROBE_PORTS[:9], timeout * 2)  # one slower retry for busy or Wi-Fi hosts
+        if not ports:
+            return ip, None
+        return ip, {"address": ip, "hostname": name_of(ip), "ports": ports, "os_guess": guess_os(ports)}
 
     with cf.ThreadPoolExecutor(max_workers=workers) as ex:
-        for n, r in enumerate(ex.map(probe, hosts), 1):
+        for n, (ip, r) in enumerate(ex.map(probe, hosts), 1):
             if r:
-                results.append(r)
+                results[ip] = r
+            else:
+                silent.append(ip)
             if progress and n % 256 == 0:
                 progress(f"Scanned {n}/{len(hosts)} addresses, {len(results)} live")
     macs = neighbors()
     macs.update(names.local_ip_macs())  # a host is never in its own ARP table
-    for r in results:
+    inscope = set(silent)
+    for ip in [i for i in silent if i in macs]:        # answered ARP but no TCP port: firewalled computer
+        results[ip] = {"address": ip, "hostname": name_of(ip), "ports": [], "os_guess": "Unknown", "via": "arp"}
+        inscope.discard(ip)
+    if inscope and len(inscope) <= 1024:               # last resort for routed ranges (no ARP): ICMP
+        with cf.ThreadPoolExecutor(max_workers=min(64, workers)) as ex:
+            for ip, up in zip(sorted(inscope), ex.map(lambda i: ping(i, 1.0), sorted(inscope))):
+                if up:
+                    results[ip] = {"address": ip, "hostname": name_of(ip), "ports": [], "os_guess": "Unknown", "via": "ping"}
+    out = sorted(results.values(), key=lambda r: tuple(int(x) for x in r["address"].split(".")))
+    for r in out:
         r["mac"] = macs.get(r["address"], "")
-    return results
+    return out
 
 
 # --------------------------------------------------------------------------- SNMP v1/v2c (minimal BER)
@@ -288,6 +340,28 @@ def tls_check(host: str, port: int = 443, timeout: float = 6.0) -> dict:
     return {"host": host, "port": port, "subject": cert.subject.rfc4514_string(), "issuer": cert.issuer.rfc4514_string(),
             "san": san[:20], "not_before": before.isoformat(), "not_after": after.isoformat(), "days_left": days,
             "protocol": proto, "cipher": cipher, "trusted": trusted, "warnings": warnings}
+
+
+def fetch_peer_cert(host: str, port: int, timeout: float = 8.0) -> bytes:
+    """The DER certificate a TLS server presents (no validation: used for fingerprint pinning and trust decisions)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((host, port), timeout) as s, ctx.wrap_socket(s, server_hostname=host) as t:
+        return t.getpeercert(True)
+
+
+def chains_to_trusted_ca(host: str, port: int, timeout: float = 8.0) -> bool:
+    """True when the server certificate verifies against this computer's CA store (hostname is not required to match)."""
+    try:
+        c = ssl.create_default_context()
+        c.minimum_version = ssl.TLSVersion.TLSv1_2
+        c.check_hostname = False
+        with socket.create_connection((host, port), timeout) as s, c.wrap_socket(s, server_hostname=host):
+            return True
+    except (ssl.SSLError, OSError):
+        return False
 
 
 # --------------------------------------------------------------------------- monitors

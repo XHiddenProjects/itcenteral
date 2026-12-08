@@ -1,0 +1,20 @@
+{
+ "name": "Español",
+ "strings": {
+  "Amber": "Ámbar",
+  "Cherry": "Cereza",
+  "Coffee": "Café",
+  "Forest": "Bosque",
+  "Graphite": "Grafito",
+  "Indigo": "Índigo",
+  "Lavender": "Lavanda",
+  "Mint": "Menta",
+  "Nord": "Nord",
+  "Ocean": "Océano",
+  "Rose": "Rosa",
+  "Slate": "Pizarra",
+  "Solarized": "Solarized",
+  "Sunset": "Atardecer",
+  "Teal": "Verde azulado"
+ }
+}

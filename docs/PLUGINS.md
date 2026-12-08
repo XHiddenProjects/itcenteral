@@ -37,6 +37,16 @@ The folder name must equal the plugin `id` (2-41 characters: lowercase letters, 
 
 A theme is a CSS file that overrides the design tokens. Start from `plugins/theme-swapper/themes.css`. Set at least `color-scheme`, the surfaces (`--bg`, `--panel`, `--text`, `--muted`), `--border` / `--border-strong`, `--brand`, and the status colours (`--ok --med --high --crit --low`). Keep text at WCAG AA contrast or better; `python scripts/check_contrast.py` checks the built-in themes and is a good model for checking yours.
 
+## Languages (plugins and themes)
+
+A plugin or theme pack can translate its own text. Add `lang/<code>.json` next to `plugin.json`:
+
+```json
+{ "name": "Español", "strings": { "Mark stolen": "Marcar como robado", "Ocean": "Océano" } }
+```
+
+The keys are the exact English texts the plugin shows (button labels, headings, theme names, even the plugin's own name and description). While the plugin is **enabled**, its strings are merged into the interface language the person has chosen. Rules: plain text only; strings the core already translates cannot be replaced by a plugin; at most 2000 strings of 2000 characters; a plugin may also bring a language the core does not have (include `"name"`, and `"rtl": true` for right-to-left). Plugin scripts can translate text they build at run time with `ITC.t('English text')` and read the active language with `ITC.lang()`. The built-in GPS and Theme swapper plugins ship Spanish, French and German packs as examples.
+
 ## Browser API: `window.ITC`
 
 Plugin scripts run under the app's CSP (`script-src 'self'`), so they must be files inside the plugin.

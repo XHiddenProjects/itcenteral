@@ -452,7 +452,7 @@ OD.themeFamilies = () => { const seen = new Map(); OD.themes.forEach(x => { if (
 
 /* ---------- plugin API (window.ITC) ---------- */
 window.ITC = Object.freeze({
-  version: 1,
+  version: 1, t: s => OD.t(s), lang: () => (OD.i18n && OD.i18n.code) || 'en',
   hooks: OD.hooks, api: (p, o) => OD.api(p, o), base: () => OD.base(), toast: OD.toast, esc, icon: OD.icon, addIcon: OD.addIcon,
   modal: OD.modal, confirm: OD.confirm, field: OD.field, table: OD.table, card: OD.card, badge: OD.badge, can: OD.can,
   me: () => ({ username: OD.me?.username, role: OD.me?.role }),

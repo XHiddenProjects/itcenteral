@@ -1,0 +1,20 @@
+{
+ "name": "Deutsch",
+ "strings": {
+  "Amber": "Bernstein",
+  "Cherry": "Kirsche",
+  "Coffee": "Kaffee",
+  "Forest": "Wald",
+  "Graphite": "Graphit",
+  "Indigo": "Indigo",
+  "Lavender": "Lavendel",
+  "Mint": "Minze",
+  "Nord": "Nord",
+  "Ocean": "Ozean",
+  "Rose": "Rose",
+  "Slate": "Schiefer",
+  "Solarized": "Solarized",
+  "Sunset": "Sonnenuntergang",
+  "Teal": "Petrol"
+ }
+}

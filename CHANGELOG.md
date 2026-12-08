@@ -3,6 +3,33 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.13] - 2026-12-08
+
+### Added
+
+- **Workflow runs like GitHub Actions.** Each run has its own page with a step list on the left (queued, running with a spinner, waiting, succeeded, failed, skipped, cancelled) and the selected step's log on the right, updating live while the run is going. The runs list shows status icons, a step pipeline, duration, filters (workflow and status), Re-run and Delete. **Clear finished runs** removes history for one workflow or all (runs that are running or waiting are never removed).
+- **Plugin and theme languages.** A plugin or theme pack can ship `lang/<code>.json`; the strings are merged into the chosen language while the plugin is enabled (plugins can never replace core wording). `ITC.t()` and `ITC.lang()` for plugin scripts. GPS and Theme swapper include Spanish, French and German packs. See `docs/PLUGINS.md`.
+- **Windows enrolment repairs everything.** The enrolment command (run as administrator) now enables WinRM, replaces the WinRM HTTPS certificate and listener (old ones removed), replaces the firewall rule for TCP 5986 and reports the new certificate fingerprint, which the server stores in place of the old one. Linux enrolment opens SSH (22) in an active ufw or firewalld, and the server re-learns the host key. Re-running the command is always safe.
+- **Device page shows the pinned WinRM certificate**, with a *Trust new certificate* button.
+
+### Changed
+
+- **WinRM over HTTPS pins the device certificate on first connect** (like SSH host keys) instead of requiring "Allow self-signed certificate" on every device. Self-signed certificates just work; a certificate that later changes is refused unless it now chains to a CA the server trusts, or the device is re-enrolled or re-trusted. The old per-device checkbox remains as "skip certificate checks entirely (insecure)".
+- Discovery waits for all ports of a host at once, retries slow hosts, probes more ports, and also counts hosts that only answer ARP (firewalled Windows PCs on the same network) or ping (routed ranges). Devices are no longer marked offline just because every probed port is filtered.
+- SSH connections retry up to three times and WinRM retries when the connection could not be made (never after a request was sent), so busy or Wi-Fi devices are reached on the second try.
+
+### Fixed
+
+- "WinRM connection failed: the device's TLS certificate is not trusted" on every scan of a self-signed Windows device.
+- `.deb` package build (the firewall scripts used a `${...}` form that electron-builder reads as a macro).
+- Workflow steps now record their own status and log lines; rejected runs show the step that was rejected.
+
+### Security
+
+- Certificate pins are compared in constant time, are replaced only by the enrolment token holder or an administrator, and every first pin or change is written to the audit log.
+- Enrolment accepts a fingerprint only as 64 hex characters, and the Windows script restricts the firewall rule to the server's address when the enrolment URL is an IP address.
+- Plugin language packs are plain text only, limited in size and count, and cannot override core strings; they are inserted as text nodes.
+
 ## [0.0.12] - 2026-12-07
 
 ### Added
@@ -267,6 +294,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.13]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.13
 [0.0.12]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.12
 [0.0.11]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.11
 [0.0.10]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.10

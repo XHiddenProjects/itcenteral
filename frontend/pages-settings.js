@@ -197,9 +197,31 @@ Object.assign(OD.acts, {
 const shq = v => `'${String(v).replace(/'/g, `'\\''`)}'`, psq = v => `'${String(v).replace(/'/g, "''")}'`;
 function enrolCmd(os, url, token, insecure) {
   const t = token || '<ENROLMENT-TOKEN>', u = url.replace(/\/+$/, '') + '/api/enroll', k = insecure && /^https:/.test(u);
-  if (os === 'windows') return `${k ? '[System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }\n' : ''}Invoke-RestMethod -Method Post -Uri ${psq(u)} -ContentType 'application/json' -Body (@{ token = ${psq(t)}; name = $env:COMPUTERNAME; os_family = 'windows' } | ConvertTo-Json)`;
+  if (os === 'windows') {
+    let hostIp = ''; try { const h = new URL(u).hostname; if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) hostIp = h; } catch (e) { /* not a URL yet */ }
+    // Run as administrator. Re-running is safe: it replaces the old certificate, WinRM HTTPS listener and firewall rule, and the server replaces its copy of the fingerprint.
+    return `${k ? '[System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }\n' : ''}$ErrorActionPreference = 'Stop'
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')) { throw 'Run this in an elevated PowerShell (Run as administrator)' }
+Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
+Get-ChildItem WSMan:\\localhost\\Listener | Where-Object { $_.Keys -contains 'Transport=HTTPS' } | Remove-Item -Recurse -Force
+Get-ChildItem Cert:\\LocalMachine\\My | Where-Object { $_.FriendlyName -eq 'ITCenteral WinRM' } | Remove-Item -Force
+$dns = @($env:COMPUTERNAME, 'localhost'); try { $dns += [System.Net.Dns]::GetHostEntry('').HostName } catch {}
+$c = New-SelfSignedCertificate -DnsName ($dns | Select-Object -Unique) -CertStoreLocation Cert:\\LocalMachine\\My -FriendlyName 'ITCenteral WinRM' -NotAfter (Get-Date).AddYears(5)
+New-Item -Path WSMan:\\localhost\\Listener -Transport HTTPS -Address * -CertificateThumbPrint $c.Thumbprint -Force | Out-Null
+Remove-NetFirewallRule -DisplayName 'ITCenteral WinRM HTTPS' -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'ITCenteral WinRM HTTPS' -Direction Inbound -Protocol TCP -LocalPort 5986 -Action Allow -Profile Any${hostIp ? ` -RemoteAddress ${hostIp}` : ''} | Out-Null
+Restart-Service WinRM
+$fp = ([BitConverter]::ToString($c.GetCertHash('SHA256')) -replace '-', '').ToLower()
+Invoke-RestMethod -Method Post -Uri ${psq(u)} -ContentType 'application/json' -Body (@{ token = ${psq(t)}; name = $env:COMPUTERNAME; os_family = 'windows'; tls_sha256 = $fp; winrm_port = 5986 } | ConvertTo-Json)`;
+  }
   const host = os === 'macos' ? '$(scutil --get LocalHostName 2>/dev/null || hostname -s)' : '$(hostname -s)';
-  return `curl -fsS${k ? 'k' : ''} -X POST ${shq(u)} -H 'Content-Type: application/json' -d "{\\"token\\":\\"${t}\\",\\"name\\":\\"${host}\\",\\"os_family\\":\\"${os}\\"}"`;
+  const post = `curl -fsS${k ? 'k' : ''} -X POST ${shq(u)} -H 'Content-Type: application/json' -d "{\\"token\\":\\"${t}\\",\\"name\\":\\"${host}\\",\\"os_family\\":\\"${os}\\"}"`;
+  if (os === 'linux') return `# opens SSH (22) in ufw / firewalld if one is active, then registers; safe to run again
+S=""; [ "$(id -u)" = 0 ] || S=sudo
+if command -v ufw >/dev/null 2>&1 && $S ufw status 2>/dev/null | grep -q "Status: active"; then $S ufw allow 22/tcp >/dev/null; fi
+if command -v firewall-cmd >/dev/null 2>&1 && $S firewall-cmd --state >/dev/null 2>&1; then $S firewall-cmd --permanent --add-service=ssh >/dev/null && $S firewall-cmd --reload >/dev/null; fi
+${post}`;
+  return post;
 }
 async function enrolModal(token) {
   let info = { urls: [], listens_on_loopback: false, tls: false, port: 8787 };
@@ -213,7 +235,7 @@ async function enrolModal(token) {
     ${/^https:/.test(urls[0]) ? field('This server uses a self-signed certificate', 'enr_insecure', { type: 'checkbox', hint: 'Adds an option that skips certificate checks. Only use it on a network you trust: the token is sent without verifying the server.' }) : ''}
     <div class="tabs" role="tablist" id="enr-tabs">${OSES.map(([k, l], i) => `<button type="button" role="tab" class="${i ? '' : 'active'}" data-os="${k}">${l}</button>`).join('')}</div>
     <pre class="out" id="enr-cmd" style="white-space:pre-wrap;word-break:break-all"></pre>
-    <p class="hint">Run it on the machine you want to add. It registers using its own IP address and computer name, and appears in Devices right away. Windows: run PowerShell; Linux and macOS: run in a terminal.</p>
+    <p class="hint">Run it on the machine you want to add. It registers using its own IP address and computer name, and appears in Devices right away. Running it again is safe and repairs a device: on Windows it replaces the WinRM certificate, listener and firewall rule and the server trusts the new certificate automatically (run PowerShell as administrator); on Linux it opens SSH in an active firewall and the server re-learns the host key.</p>
     <div class="mt gap">${token ? `<button type="button" class="btn" data-act="copy-text" data-text="${esc(token)}">${icon('copy')} Copy token</button>` : ''}<button type="button" class="btn primary" data-act="enr-copy-cmd">${icon('copy')} Copy command</button><button type="button" class="btn" data-close>Done</button></div>` });
   const root = document.querySelector('.modal, [role=dialog]') || document;
   let os = 'linux';

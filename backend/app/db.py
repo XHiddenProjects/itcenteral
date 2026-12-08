@@ -124,7 +124,7 @@ MIGRATIONS = [
     ("users", "mfa_secret", "TEXT"), ("users", "mfa_enabled", "INTEGER DEFAULT 0"), ("users", "mfa_backup", "TEXT"),
     ("users", "mfa_last_step", "INTEGER DEFAULT 0"),
     ("devices", "last_error", "TEXT"), ("devices", "last_error_at", "REAL"), ("devices", "mobile_token", "TEXT"),
-    ("devices", "managed_by", "TEXT DEFAULT 'manual'"),
+    ("devices", "managed_by", "TEXT DEFAULT 'manual'"), ("devices", "tls_pin", "TEXT"), ("workflow_runs", "steps_state", "TEXT DEFAULT '[]'"),
     ("tasks", "device_id", "INTEGER"),
     ("doc_spaces", "slug", "TEXT"), ("doc_spaces", "published", "INTEGER DEFAULT 0"), ("doc_spaces", "published_at", "REAL"),
     ("doc_spaces", "pub_index", "INTEGER DEFAULT 0"), ("doc_pages", "hide_public", "INTEGER DEFAULT 0"),

@@ -17,6 +17,7 @@ from .errors import UserError
 logger = logging.getLogger("itcenteral.workflows")
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="workflow")
 _lock = threading.Lock()
+_cur = threading.local()  # the step the current worker thread is running, so log lines land under that step
 
 STEP_TYPES = {
     "action": "Run an action on devices",
@@ -155,10 +156,32 @@ def _resolve(t: dict, ctx: dict) -> list[dict]:
     return [r for r in rows if r][:MAX_DEVICES]
 
 
+def _state(run_id: int) -> list[dict]:
+    r = db.one("SELECT steps_state FROM workflow_runs WHERE id=?", (run_id,))
+    return _json(r["steps_state"], []) if r else []
+
+
+def _set(run_id: int, i: int, **fields) -> None:
+    """Update one step's live state (status pending|running|waiting|success|failure|skipped|cancelled, times)."""
+    with _lock:
+        st = _state(run_id)
+        if 0 <= i < len(st):
+            st[i].update(fields)
+            db.update("workflow_runs", run_id, steps_state=json.dumps(st))
+
+
 def _log(run_id: int, msg: str) -> None:
-    r = db.one("SELECT log FROM workflow_runs WHERE id=?", (run_id,))
     line = time.strftime("%H:%M:%S ") + msg
+    r = db.one("SELECT log FROM workflow_runs WHERE id=?", (run_id,))
     db.update("workflow_runs", run_id, log=((r["log"] if r else "") + line + "\n")[-30000:])
+    i = getattr(_cur, "i", None)
+    if i is not None and getattr(_cur, "rid", None) == run_id:
+        with _lock:
+            st = _state(run_id)
+            if 0 <= i < len(st):
+                st[i].setdefault("log", []).append(line)
+                st[i]["log"] = st[i]["log"][-300:]
+                db.update("workflow_runs", run_id, steps_state=json.dumps(st))
 
 
 def start(wid: int, trigger: str, actor: str, ctx: dict | None = None) -> int:
@@ -168,7 +191,9 @@ def start(wid: int, trigger: str, actor: str, ctx: dict | None = None) -> int:
     if db.one("SELECT 1 FROM workflow_runs WHERE workflow_id=? AND status IN ('running','waiting')", (wid,)):
         raise UserError("This workflow is already running; wait for it to finish or cancel it")
     rid = db.insert("workflow_runs", workflow_id=wid, workflow_name=w["name"], status="running", trigger=trigger, started=time.time(),
-                    started_by=actor, context=json.dumps(ctx or {}), step_index=0, log="")
+                    started_by=actor, context=json.dumps(ctx or {}), step_index=0, log="",
+                    steps_state=json.dumps([{"i": i, "name": st.get("label") or STEP_TYPES.get(st.get("type"), "Step"), "type": st.get("type"),
+                                             "status": "pending", "log": []} for i, st in enumerate(_json(w["steps"], []))]))
     db.update("workflows", wid, last_run=time.time())
     hooks.emit("workflow.started", {"workflow": w["name"], "run_id": rid, "trigger": trigger})
     _pool.submit(advance, rid)
@@ -176,6 +201,15 @@ def start(wid: int, trigger: str, actor: str, ctx: dict | None = None) -> int:
 
 
 def _finish(rid: int, status: str, why: str = "") -> None:
+    with _lock:
+        st = _state(rid)
+        now = time.time()
+        for x in st:
+            if x["status"] in ("running", "waiting"):
+                x.update(status="failure" if status in ("failed", "rejected") else "cancelled", finished=now)
+            elif x["status"] == "pending" and status != "done":
+                x["status"] = "skipped"
+        db.update("workflow_runs", rid, steps_state=json.dumps(st))
     db.update("workflow_runs", rid, status=status, finished=time.time(), resume_at=None, waiting_for="")
     if why:
         _log(rid, why)
@@ -201,13 +235,17 @@ def advance(rid: int) -> None:
                 return
             s = steps[i]
             name = s.get("label") or STEP_TYPES[s["type"]]
+            _cur.i, _cur.rid = i, rid
+            _set(rid, i, status="running", started=time.time(), finished=None)
             if s["type"] == "approval":
+                _set(rid, i, status="waiting")
                 db.update("workflow_runs", rid, status="waiting", waiting_for=_fill(s["message"], ctx), step_index=i,
                           resume_at=time.time() + s["timeout_hours"] * 3600)
                 _log(rid, f"Step {i + 1} ({name}): waiting for approval")
                 hooks.emit("workflow.approval", {"workflow": run["workflow_name"], "run_id": rid, "message": _fill(s["message"], ctx)})
                 return
             if s["type"] == "wait":
+                _set(rid, i, status="waiting")
                 db.update("workflow_runs", rid, status="waiting", waiting_for=f"Waiting {s['minutes']} minutes", step_index=i + 1,
                           resume_at=time.time() + s["minutes"] * 60, resume_kind="timer")
                 _log(rid, f"Step {i + 1} ({name}): waiting {s['minutes']} minutes")
@@ -218,12 +256,14 @@ def advance(rid: int) -> None:
             except Exception as e:  # noqa: BLE001 - a failing step is recorded, never lost
                 _log(rid, f"Step {i + 1} ({name}) failed: {str(e)[:300]}")
                 ok = False
+            _set(rid, i, status="success" if ok else "failure", finished=time.time())
             i += 1
             db.update("workflow_runs", rid, step_index=i)
             if not ok and s.get("on_error") != "continue":
                 return _finish(rid, "failed", f"Stopped at step {i}.")
         _finish(rid, "done", "Finished.")
     finally:
+        _cur.i = _cur.rid = None
         db.update("workflow_runs", rid, busy=0)
 
 
@@ -272,11 +312,21 @@ def answer(rid: int, approve: bool, who: str, note: str = "") -> None:
     if approve and step.get("different_person") and who == run["started_by"]:
         raise UserError("This step needs someone other than the person who started the run")
     if approve:
-        _log(rid, f"Approved by {who}" + (f": {note[:200]}" if note else ""))
+        _cur.i, _cur.rid = run["step_index"], rid
+        try:
+            _log(rid, f"Approved by {who}" + (f": {note[:200]}" if note else ""))
+        finally:
+            _cur.i = _cur.rid = None
+        _set(rid, run["step_index"], status="success", finished=time.time())
         db.update("workflow_runs", rid, status="running", step_index=run["step_index"] + 1, waiting_for="", resume_at=None)
         _pool.submit(advance, rid)
     else:
-        _finish(rid, "rejected", f"Rejected by {who}" + (f": {note[:200]}" if note else ""))
+        _cur.i, _cur.rid = run["step_index"], rid
+        try:
+            _log(rid, f"Rejected by {who}" + (f": {note[:200]}" if note else ""))
+        finally:
+            _cur.i = _cur.rid = None
+        _finish(rid, "rejected")
 
 
 def cancel(rid: int, who: str) -> None:
@@ -312,6 +362,7 @@ def tick() -> None:
                 db.update("workflows", w["id"], last_run=now)
     for r in db.q("SELECT * FROM workflow_runs WHERE status='waiting' AND resume_at IS NOT NULL AND resume_at<=?", (now,)):
         if r.get("resume_kind") == "timer":
+            _set(r["id"], r["step_index"] - 1, status="success", finished=time.time())
             db.update("workflow_runs", r["id"], status="running", waiting_for="", resume_at=None, resume_kind=None)
             _pool.submit(advance, r["id"])
         else:
@@ -324,3 +375,21 @@ def tick() -> None:
 def init() -> None:
     db.run("UPDATE workflow_runs SET busy=0")  # nothing is running right after a start
     hooks.subscribe("workflows", "*", on_event)
+
+
+def clear_runs(workflow_id: int = 0) -> int:
+    """Delete finished runs (never running or waiting ones), for one workflow or all. Returns how many were removed."""
+    sql = "FROM workflow_runs WHERE status NOT IN ('running','waiting')" + (" AND workflow_id=?" if workflow_id else "")
+    args = (workflow_id,) if workflow_id else ()
+    n = db.one("SELECT COUNT(*) AS n " + sql, args)["n"]
+    db.run("DELETE " + sql, args)
+    return n
+
+
+def delete_run(rid: int) -> None:
+    r = db.one("SELECT status FROM workflow_runs WHERE id=?", (rid,))
+    if not r:
+        raise UserError("Run not found")
+    if r["status"] in ("running", "waiting"):
+        raise UserError("Cancel the run before deleting it")
+    db.run("DELETE FROM workflow_runs WHERE id=?", (rid,))

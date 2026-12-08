@@ -4,7 +4,9 @@ import hashlib
 import io
 import logging
 import shlex
+import hmac
 import socket
+import time
 from dataclasses import dataclass
 
 import paramiko
@@ -28,7 +30,7 @@ def _why(e: BaseException) -> str:
     try:
         import requests
         if isinstance(e, requests.exceptions.SSLError):
-            return "the device's TLS certificate is not trusted (it is self-signed or from an unknown authority). Edit the device and tick 'Allow self-signed certificate', or install the device's certificate authority on this server"
+            return "the device's TLS certificate is not trusted (it is self-signed or from an unknown authority). Run the enrolment command on the device again, or install the device's certificate authority on this server"
         if isinstance(e, (requests.exceptions.ConnectTimeout, requests.exceptions.ReadTimeout)):
             return "connection timed out"
         if isinstance(e, requests.exceptions.ConnectionError):
@@ -88,15 +90,19 @@ class SSHConnector:
             kw["pkey"] = pkey
         else:
             kw["password"] = cred.get("password", "")
-        try:
-            self.client.connect(**kw)
-        except ConnectError:
-            raise
-        except paramiko.AuthenticationException:
-            raise ConnectError("SSH authentication failed")
-        except (socket.error, paramiko.SSHException) as e:
-            logger.warning("SSH connect to %s failed: %r", device["address"], e)
-            raise ConnectError("SSH connection failed: " + _why(e))
+        for attempt in (1, 2, 3):  # a busy host, Wi-Fi hiccup or a slow banner often succeeds on the second try
+            try:
+                self.client.connect(**kw)
+                break
+            except ConnectError:
+                raise
+            except paramiko.AuthenticationException:
+                raise ConnectError("SSH authentication failed")
+            except (socket.error, paramiko.SSHException) as e:
+                logger.warning("SSH connect to %s failed (attempt %d): %r", device["address"], attempt, e)
+                if attempt == 3 or isinstance(e, paramiko.BadHostKeyException):
+                    raise ConnectError("SSH connection failed: " + _why(e))
+                time.sleep(1.5 * attempt)
         self.is_root = cred["username"] == "root"
 
     def run(self, cmd: str, timeout: int = 60, sudo: bool = False) -> Result:
@@ -140,6 +146,28 @@ class SSHConnector:
         self.client.close()
 
 
+def _pin_winrm_cert(device: dict, host: str, port: int) -> None:
+    """Trust-on-first-use for WinRM over HTTPS, like SSH host keys: the certificate the device presents is pinned by its SHA-256
+    fingerprint, so self-signed certificates just work and a later swap is still caught. A changed certificate is accepted
+    automatically only when it now chains to a CA this server trusts; otherwise the device must be re-enrolled or re-trusted."""
+    try:
+        der = network.fetch_peer_cert(host, port)
+    except Exception as e:  # noqa: BLE001 - unreachable port, timeout, TLS < 1.2 ...
+        logger.warning("WinRM TLS probe of %s:%s failed: %r", host, port, e)
+        raise ConnectError("WinRM connection failed: " + _why(e))
+    fp = hashlib.sha256(der).hexdigest()
+    pinned = (device.get("tls_pin") or "").lower()
+    if pinned and hmac.compare_digest(pinned, fp):
+        return
+    if pinned and not network.chains_to_trusted_ca(host, port):
+        raise ConnectError("The device's TLS certificate changed since it was first trusted. If you replaced it on purpose, open the device "
+                           "and choose 'Trust new certificate', or run the enrolment command on the device again (it refreshes the certificate and this server's copy).")
+    device["tls_pin"] = fp
+    if device.get("id"):
+        db.update("devices", device["id"], tls_pin=fp)
+        db.audit("system", "tls_pin" if not pinned else "tls_repin", device.get("name") or str(device["id"]), fp[:16], host)
+
+
 class WinRMConnector:
     def __init__(self, device: dict, cred: dict | None):
         import winrm
@@ -151,20 +179,27 @@ class WinRMConnector:
         transport = cred.get("transport", "ntlm")
         kw = {"transport": transport, "operation_timeout_sec": 60, "read_timeout_sec": 90}
         if scheme == "https":
-            kw["server_cert_validation"] = "ignore" if device.get("allow_insecure_tls") else "validate"
+            if not device.get("allow_insecure_tls"):
+                _pin_winrm_cert(device, device["address"], port)  # raises when the certificate is not the pinned one
+            kw["server_cert_validation"] = "ignore"  # identity was just checked against the pinned fingerprint (or the option is on)
         self.sess = winrm.Session(f"{scheme}://{device['address']}:{port}/wsman",
                                   auth=(cred["username"], cred["password"]), **kw)
 
     def run(self, script: str, timeout: int = 120, sudo: bool = False) -> Result:
         import winrm.exceptions as wx
-        try:
-            r = self.sess.run_ps(script)
-            return Result(r.status_code, r.std_out.decode("utf-8", "replace"), r.std_err.decode("utf-8", "replace"))
-        except wx.InvalidCredentialsError:
-            raise ConnectError("WinRM authentication failed")
-        except Exception as e:
-            logger.warning("WinRM request to %s failed: %r", self.device["address"], e)
-            raise ConnectError("WinRM connection failed: " + _why(e))
+        for attempt in (1, 2):
+            try:
+                r = self.sess.run_ps(script)
+                return Result(r.status_code, r.std_out.decode("utf-8", "replace"), r.std_err.decode("utf-8", "replace"))
+            except wx.InvalidCredentialsError:
+                raise ConnectError("WinRM authentication failed")
+            except Exception as e:
+                logger.warning("WinRM request to %s failed (attempt %d): %r", self.device["address"], attempt, e)
+                import requests  # retry only when the connection was never made (a read timeout may mean the script already ran)
+                transient = isinstance(e, (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError)) and not isinstance(e, requests.exceptions.SSLError)
+                if attempt == 2 or not transient:
+                    raise ConnectError("WinRM connection failed: " + _why(e))
+                time.sleep(2)
 
     def close(self) -> None:
         pass

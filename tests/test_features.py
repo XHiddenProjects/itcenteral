@@ -417,9 +417,10 @@ def test_enrolment_urls_and_enrol(client, admin, viewer):
 
 
 def test_winrm_failure_is_reported_as_connect_error_with_a_hint(monkeypatch):
-    """A self-signed WinRM certificate used to crash with AttributeError ('device') and hide the real cause."""
+    """An SSL failure on an already-open session is reported as a ConnectError with a hint (never an AttributeError)."""
     import requests
-    from app import connectors
+    from app import connectors, network
+    monkeypatch.setattr(network, "fetch_peer_cert", lambda h, p, t=8.0: b"cert-1")
     dev = {"address": "10.9.9.9", "protocol": "winrm-https", "port": None, "os_family": "windows"}
     c = connectors.WinRMConnector(dev, {"username": "u", "password": "p"})
 
@@ -429,7 +430,46 @@ def test_winrm_failure_is_reported_as_connect_error_with_a_hint(monkeypatch):
     c.sess = Boom()
     with pytest.raises(connectors.ConnectError) as ei:
         c.run("whoami")
-    assert "self-signed" in str(ei.value) and "Allow self-signed" in str(ei.value)
+    assert "self-signed" in str(ei.value) and "enrolment command" in str(ei.value)
+
+
+def test_winrm_self_signed_certificate_is_pinned_automatically(monkeypatch):
+    import hashlib
+    from app import connectors, db, network
+    certs = {"v": b"cert-1"}
+    monkeypatch.setattr(network, "fetch_peer_cert", lambda h, p, t=8.0: certs["v"])
+    monkeypatch.setattr(network, "chains_to_trusted_ca", lambda h, p, t=8.0: False)
+    did = db.insert("devices", name="Student1", address="10.9.9.10", os_family="windows", protocol="winrm-https", created=1.0)
+    dev = db.one("SELECT * FROM devices WHERE id=?", (did,))
+    connectors.WinRMConnector(dev, {"username": "u", "password": "p"})          # first connect: no error, certificate pinned
+    assert db.one("SELECT tls_pin FROM devices WHERE id=?", (did,))["tls_pin"] == hashlib.sha256(b"cert-1").hexdigest()
+    dev = db.one("SELECT * FROM devices WHERE id=?", (did,))
+    connectors.WinRMConnector(dev, {"username": "u", "password": "p"})          # same certificate: fine
+    certs["v"] = b"cert-2"                                                      # swapped certificate: refused
+    dev = db.one("SELECT * FROM devices WHERE id=?", (did,))
+    with pytest.raises(connectors.ConnectError, match="changed"):
+        connectors.WinRMConnector(dev, {"username": "u", "password": "p"})
+    monkeypatch.setattr(network, "chains_to_trusted_ca", lambda h, p, t=8.0: True)   # ...unless it now chains to a trusted CA
+    connectors.WinRMConnector(dev, {"username": "u", "password": "p"})
+    assert db.one("SELECT tls_pin FROM devices WHERE id=?", (did,))["tls_pin"] == hashlib.sha256(b"cert-2").hexdigest()
+
+
+def test_enrolment_refreshes_trust_for_known_devices(client, admin, monkeypatch):
+    from app import ops
+    monkeypatch.setattr(ops, "submit", lambda *a, **k: None)   # no background scan during this test
+    tok = client.post("/api/enroll/token", headers=admin).json()["token"]
+    fp1, fp2 = "a" * 64, "b" * 64
+    body = {"token": tok, "name": "Lab-PC-7", "os_family": "windows", "tls_sha256": fp1, "winrm_port": 5986}
+    from fastapi.testclient import TestClient
+    from app.main import app
+    ip = TestClient(app, client=("10.20.30.40", 50000))                          # enrolment needs an IPv4 source address
+    r = ip.post("/api/enroll", json=body); assert r.status_code == 200 and r.json()["created"] and r.json()["trust_refreshed"]
+    dev = [d for d in client.get("/api/devices", headers=admin).json() if d["name"] == "Lab-PC-7"][0]
+    assert dev["tls_pin"] == fp1 and dev["protocol"] == "winrm-https"
+    r = ip.post("/api/enroll", json={**body, "tls_sha256": fp2}); assert not r.json()["created"]       # re-enrol replaces the old pin
+    dev = [d for d in client.get("/api/devices", headers=admin).json() if d["name"] == "Lab-PC-7"][0]
+    assert dev["tls_pin"] == fp2
+    assert ip.post("/api/enroll", json={**body, "tls_sha256": "zz"}).status_code == 422
 
 
 @pytest.mark.parametrize("addr,ok", [("name@company.com", True), ("first.last+tag@sub.example.co.uk", True), ("a@b", False), ("a@b.c", False), ("a b@c.com", False),
@@ -805,6 +845,9 @@ def test_workflow_manual_run_with_approval(client, admin, tech):
             break
         time.sleep(0.1)
     assert run["status"] == "waiting" and run["waiting_for"] == "Go ahead?"
+    st = json.loads(run["steps_state"])                                   # live per-step status, like GitHub Actions jobs
+    assert [x["status"] for x in st] == ["success", "waiting", "pending"] and "starting" not in st[2]["log"]
+    assert any("notification sent" in l for l in st[0]["log"])
     assert client.post(f"/api/workflows/{wid}/run", headers=tech).status_code == 400  # one run at a time
     assert client.post(f"/api/workflows/runs/{rid}/approve", headers=tech, json={"note": "ok"}).status_code == 200
     for _ in range(50):
@@ -813,6 +856,7 @@ def test_workflow_manual_run_with_approval(client, admin, tech):
             break
         time.sleep(0.1)
     assert run["status"] == "done" and "ticket #" in run["log"] and "Approved by" in run["log"]
+    assert [x["status"] for x in json.loads(run["steps_state"])] == ["success", "success", "success"]
     # a run can be rejected, and a workflow is checked against what its author may do
     rid2 = client.post(f"/api/workflows/{wid}/run", headers=tech).json()["run_id"]
     for _ in range(50):
@@ -821,6 +865,20 @@ def test_workflow_manual_run_with_approval(client, admin, tech):
         time.sleep(0.1)
     assert client.post(f"/api/workflows/runs/{rid2}/reject", headers=tech, json={}).status_code == 200
     assert client.get(f"/api/workflows/runs/{rid2}", headers=tech).json()["status"] == "rejected"
+    assert [x["status"] for x in json.loads(client.get(f"/api/workflows/runs/{rid2}", headers=tech).json()["steps_state"])] == ["success", "failure", "skipped"]
+    # clearing history: technicians cannot, admins can; running/waiting runs are never removed
+    assert client.delete("/api/workflows/runs", headers=tech).status_code == 403
+    rid3 = client.post(f"/api/workflows/runs/{rid2}/rerun", headers=tech).json()["run_id"]
+    for _ in range(50):
+        if client.get(f"/api/workflows/runs/{rid3}", headers=tech).json()["status"] == "waiting":
+            break
+        time.sleep(0.1)
+    assert client.delete(f"/api/workflows/runs/{rid3}", headers=admin).status_code == 400      # still waiting
+    n = client.delete("/api/workflows/runs", headers=admin).json()["removed"]
+    assert n >= 2 and client.get(f"/api/workflows/runs/{rid2}", headers=tech).status_code == 404
+    assert client.get(f"/api/workflows/runs/{rid3}", headers=tech).status_code == 200            # the waiting one stayed
+    client.post(f"/api/workflows/runs/{rid3}/cancel", headers=tech)
+    assert client.delete(f"/api/workflows/runs/{rid3}", headers=admin).status_code == 200
     rid_role = client.post("/api/roles", headers=admin, json={"name": "wf-author", "privs": ["workflows.manage"]}).json()["id"]
     client.post("/api/users", headers=admin, json={"username": "wfa", "password": "Correct-Horse-9!", "role": "wf-author"})
     from app import security
@@ -933,3 +991,44 @@ def test_gps_reporter_removes_itself_when_plugin_is_off(client, admin):
         m = re.search(r"'([A-Za-z0-9+/=]{200,})'", txt)
         body = base64.b64decode(m.group(1)).decode() if m else txt
         assert "410" in body
+
+
+def test_discovery_finds_open_ports_concurrently_and_firewalled_hosts_via_arp(monkeypatch):
+    import socket, time
+    from app import network
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen()
+    port = srv.getsockname()[1]
+    t = time.time()
+    assert network._open_ports("127.0.0.1", [port, 1, 2, 3], 0.8) == [port]
+    assert time.time() - t < 1.0
+    srv.close()
+    monkeypatch.setattr(network, "PROBE_PORTS", [1])
+    monkeypatch.setattr(network, "neighbors", lambda: {"127.0.0.2": "aa:bb:cc:dd:ee:ff"})   # answers ARP but every port is closed/filtered
+    monkeypatch.setattr(network, "ping", lambda ip, t=1.0: ip == "127.0.0.3")
+    monkeypatch.setattr(network.names, "local_ip_macs", lambda: {})
+    found = {r["address"]: r for r in network.discover("127.0.0.0/29", timeout=0.2)}
+    assert found["127.0.0.2"]["via"] == "arp" and found["127.0.0.2"]["mac"] == "aa:bb:cc:dd:ee:ff"
+    assert found["127.0.0.3"]["via"] == "ping"
+
+
+def test_plugin_and_theme_language_packs_merge_under_core(client, admin, tmp_path, monkeypatch):
+    from app import plugins
+    r = client.get("/lang/es.json"); assert r.status_code == 200
+    core = r.json()["strings"]
+    assert "Marcar como robado" not in core.values()                                  # GPS plugin is off: its pack is not served
+    client.put("/api/plugins/gps/enabled", headers=admin, json={"enabled": True})
+    merged = client.get("/lang/es.json").json()["strings"]
+    assert merged["Mark stolen"] == "Marcar como robado"                              # enabled plugin adds its strings
+    listing = client.get("/api/plugins", headers=admin).json()
+    listing = listing.get("plugins", listing) if isinstance(listing, dict) else listing
+    assert "es" in [p for p in listing if p["id"] == "gps"][0]["languages"]
+    key = next(iter(core))
+    evil = tmp_path / "evil" / "lang"; evil.mkdir(parents=True)                       # a plugin can never re-word a core string
+    (evil / "es.json").write_text(json.dumps({"strings": {key: "HIJACK", "Only mine": "Solo mío"}}))
+    (tmp_path / "evil" / "plugin.json").write_text(json.dumps({"id": "evil", "name": "x", "version": "1"}))
+    monkeypatch.setattr(plugins, "PLUGIN_DIR", tmp_path)
+    client.put("/api/plugins/evil/enabled", headers=admin, json={"enabled": True})
+    m2 = client.get("/lang/es.json").json()["strings"]
+    assert m2[key] == core[key] and m2.get("Only mine") == "Solo mío"
+    client.put("/api/plugins/evil/enabled", headers=admin, json={"enabled": False})
+    client.put("/api/plugins/gps/enabled", headers=admin, json={"enabled": False})

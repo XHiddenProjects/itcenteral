@@ -7,20 +7,69 @@ let META = null, DEVS = [], WF = null;  // WF: the workflow being edited { id, n
 const STATUS = { running: 'info', waiting: 'medium', done: 'ok', failed: 'critical', rejected: 'high', cancelled: 'unknown' };
 const trig = w => w.trigger === 'schedule' ? `Every ${w.schedule_minutes >= 1440 && w.schedule_minutes % 1440 === 0 ? w.schedule_minutes / 1440 + ' d' : w.schedule_minutes >= 60 && w.schedule_minutes % 60 === 0 ? w.schedule_minutes / 60 + ' h' : w.schedule_minutes + ' min'}` : w.trigger === 'event' ? `When ${esc(w.event)}` : 'By hand';
 
-OD.routes.workflows = { title: 'Workflows', crumb: 'Automation', live: true, async render(el) { await paint(el); }, async live() { if (!document.querySelector('.modal')) await paint(); } };
+OD.routes.workflows = { title: 'Workflows', crumb: 'Automation', live: true,
+  async render(el, args) { stopPoll(); if (args && args[0] === 'run' && args[1]) return paintRun(el, +args[1]); await paint(el); },
+  async live(el, args) { if (args && args[0] === 'run') return; await paint(); } };
+
+/* ---------- GitHub-Actions-style pieces ---------- */
+const GL = { success: ['✓', 'ok', 'Succeeded'], failure: ['✕', 'bad', 'Failed'], running: ['', 'run', 'Running'], waiting: ['❙❙', 'wait', 'Waiting'], pending: ['○', 'idle', 'Queued'], skipped: ['⤼', 'idle', 'Skipped'], cancelled: ['⊘', 'idle', 'Cancelled'] };
+const RUN2STEP = { done: 'success', failed: 'failure', rejected: 'failure', cancelled: 'cancelled', running: 'running', waiting: 'waiting' };
+const gl = st => { const g = GL[st] || GL.pending; return `<span class="wf-ic ${g[1]}" role="img" aria-label="${g[2]}">${st === 'running' ? '<span class="spin"></span>' : g[0]}</span>`; };
+const dur = (a, b) => { if (!a) return ''; const t = Math.max(0, Math.round((b || Date.now() / 1000) - a)); return t < 60 ? t + 's' : t < 3600 ? Math.floor(t / 60) + 'm ' + (t % 60) + 's' : Math.floor(t / 3600) + 'h ' + Math.floor(t % 3600 / 60) + 'm'; };
+const J = v => { try { return JSON.parse(v || '[]'); } catch (e) { return []; } };
+const pipe = r => `<span class="wf-pipe" aria-hidden="true">${J(r.steps_state).map(x => `<i class="${(GL[x.status] || GL.pending)[1]}" title="${esc(x.name)}: ${(GL[x.status] || GL.pending)[2]}"></i>`).join('')}</span>`;
+const who = r => r.trigger === 'schedule' ? 'schedule' : String(r.trigger || '').startsWith('event:') ? 'event ' + r.trigger.slice(6) : r.started_by;
+let pollT = null, FILTER = { wf: 0, st: 'all' };
+const stopPoll = () => { clearTimeout(pollT); pollT = null; };
 
 async function paint(el = $('#view')) {
-  const [wfs, runs] = await Promise.all([api('/workflows'), api('/workflows/runs')]);
+  const [wfs, runs] = await Promise.all([api('/workflows'), api('/workflows/runs' + (FILTER.wf ? '?workflow_id=' + FILTER.wf : ''))]);
   const waiting = runs.filter(r => r.status === 'waiting' && r.waiting_for && !/^Waiting \d+ minutes$/.test(r.waiting_for));
+  const shown = runs.filter(r => FILTER.st === 'all' || (FILTER.st === 'active' ? ['running', 'waiting'].includes(r.status) : FILTER.st === 'success' ? r.status === 'done' : ['failed', 'rejected', 'cancelled'].includes(r.status)));
+  const finished = runs.filter(r => !['running', 'waiting'].includes(r.status)).length;
+  const keep = $('#wf-runs-box') ? $('#wf-runs-box').scrollTop : 0;
   el.innerHTML = `<div class="toolbar"><span class="grow"></span>${OD.can('admin') ? btn('New workflow', 'wf-new', { icon: 'plus', cls: 'primary' }) : ''}</div>
   <p class="hint">A workflow is a list of steps. Start it by hand, on a schedule, or when something happens (a device goes offline, a critical finding appears…). Add an approval step to make a person confirm before it carries on.</p>
   ${waiting.length ? card('Waiting for you', table([{ h: 'Workflow', f: r => `<b>${esc(r.workflow_name)}</b>` }, { h: 'Question', f: r => esc(r.waiting_for) }, { h: 'Started', f: r => fmt.ago(r.started) },
-    { h: '', cls: 'right nowrap', f: r => btn('Approve', 'wf-approve', { id: r.id, cls: 'sm primary' }) + ' ' + btn('Reject', 'wf-reject', { id: r.id, cls: 'sm' }) }], waiting)) : ''}
+    { h: '', cls: 'right nowrap', f: r => btn('Open', 'wf-open', { id: r.id, cls: 'sm' }) + ' ' + btn('Approve', 'wf-approve', { id: r.id, cls: 'sm primary' }) + ' ' + btn('Reject', 'wf-reject', { id: r.id, cls: 'sm' }) }], waiting)) : ''}
   <div class="card mt">${table([{ h: 'Workflow', f: w => `<b>${esc(w.name)}</b><div class="muted">${esc(w.description || '')}</div>` }, { h: 'Starts', f: trig }, { h: 'Steps', f: w => w.steps.length },
-    { h: 'State', f: w => w.enabled ? badge('on', 'ok') : badge('paused', 'unknown') }, { h: 'Last run', f: w => w.last ? badge(w.last.status, STATUS[w.last.status]) + ' <span class="muted">' + fmt.ago(w.last.started) + '</span>' : '<span class="muted">never</span>' },
-    { h: '', cls: 'right nowrap', f: w => btn('Run', 'wf-run', { id: w.id, cls: 'sm primary' }) + ' ' + (OD.can('admin') ? btn('Edit', 'wf-edit', { id: w.id, cls: 'sm' }) + ' ' + btn(w.enabled ? 'Pause' : 'Resume', 'wf-toggle', { id: w.id, cls: 'sm' }) + ' ' + btn('', 'wf-del', { id: w.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '') }], wfs, { empty: 'No workflows yet' })}</div>
-  ${card('Recent runs', table([{ h: '#', f: r => r.id }, { h: 'Workflow', f: r => esc(r.workflow_name) }, { h: 'Status', f: r => badge(r.status, STATUS[r.status]) }, { h: 'Started by', f: r => esc(r.trigger.startsWith('event:') ? 'event' : r.started_by) }, { h: 'Started', f: r => fmt.ago(r.started) }, { h: '', cls: 'right', f: r => btn('Log', 'wf-log', { id: r.id, cls: 'sm' }) }], runs, { empty: 'No runs yet' }))}`;
+    { h: 'State', f: w => w.enabled ? badge('on', 'ok') : badge('paused', 'unknown') }, { h: 'Last run', f: w => w.last ? gl(RUN2STEP[w.last.status]) + ' <span class="muted">' + fmt.ago(w.last.started) + '</span>' : '<span class="muted">never</span>' },
+    { h: '', cls: 'right nowrap', f: w => btn('Run', 'wf-run', { id: w.id, cls: 'sm primary' }) + ' ' + btn('Runs', 'wf-filter', { id: w.id, cls: 'sm' }) + ' ' + (OD.can('admin') ? btn('Edit', 'wf-edit', { id: w.id, cls: 'sm' }) + ' ' + btn(w.enabled ? 'Pause' : 'Resume', 'wf-toggle', { id: w.id, cls: 'sm' }) + ' ' + btn('', 'wf-del', { id: w.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '') }], wfs, { empty: 'No workflows yet' })}</div>
+  <div class="card mt wf-card"><div class="toolbar wf-bar"><h3 style="margin:0">Workflow runs</h3><span class="grow"></span>
+    <select data-change="wf-pick" aria-label="Workflow">${[[0, 'All workflows'], ...wfs.map(w => [w.id, w.name])].map(([v, l]) => `<option value="${v}" ${v === FILTER.wf ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+    <div class="seg" role="group" aria-label="Status">${[['all', 'All'], ['active', 'Active'], ['success', 'Succeeded'], ['bad', 'Failed']].map(([v, l]) => `<button type="button" class="${FILTER.st === v ? 'on' : ''}" data-act="wf-st" data-id="${v}">${l}</button>`).join('')}</div>
+    ${OD.can('admin') ? btn('Clear finished runs', 'wf-clear', { cls: 'sm danger', extra: finished ? '' : 'disabled' }) : ''}</div>
+    <div class="wf-runs" id="wf-runs-box">${shown.length ? shown.map(r => `<div class="wf-run" data-act="wf-open" data-id="${r.id}" tabindex="0" role="button" aria-label="Open run ${r.id}">${gl(RUN2STEP[r.status])}
+      <div class="wf-main"><b>${esc(r.workflow_name)}</b> <span class="muted">#${r.id}</span><div class="muted">${r.status === 'waiting' && r.waiting_for ? esc(r.waiting_for) + ' · ' : ''}Triggered by ${esc(who(r))} · ${fmt.ago(r.started)}</div></div>
+      ${pipe(r)}<span class="wf-dur muted">${dur(r.started, r.finished)}</span></div>`).join('') : '<div class="empty">No runs to show</div>'}</div></div>`;
+  const box = $('#wf-runs-box'); if (box) box.scrollTop = keep;
   el._wfs = wfs;
+}
+
+/* a single run: steps on the left, the selected step's log on the right, updating while it runs */
+let SEL = null;
+async function paintRun(el, rid, first = true) {
+  let r; try { r = await api('/workflows/runs/' + rid); } catch (e) { el.innerHTML = `<div class="banner warn">${esc(e.message)}</div><p><a href="/workflows" data-act="wf-back">← All runs</a></p>`; return; }
+  const st = J(r.steps_state), active = ['running', 'waiting'].includes(r.status), me = OD.me || {};
+  if (first) SEL = (st.find(x => ['running', 'waiting', 'failure'].includes(x.status)) || st[st.length - 1] || {}).i ?? 'all';
+  const cur = SEL === 'all' ? null : st.find(x => x.i === SEL);
+  const logHtml = cur ? (cur.log || []).join('\n') : (r.log || '');
+  const prev = $('#wf-log');
+  const stick = !prev || prev.scrollHeight - prev.scrollTop - prev.clientHeight < 40;
+  el.innerHTML = `<p><a href="/workflows" data-act="wf-back">← All workflow runs</a></p>
+  <div class="card wf-run-head">${gl(RUN2STEP[r.status])}<div class="wf-main"><h2 style="margin:0">${esc(r.workflow_name)} <span class="muted">#${r.id}</span></h2>
+    <div class="muted">${badge(({ done: 'succeeded', failed: 'failed', rejected: 'rejected', cancelled: 'cancelled', running: 'running', waiting: 'waiting' })[r.status] || r.status, STATUS[r.status])} Triggered by ${esc(who(r))} · ${fmt.date(r.started)} · <span id="wf-total">${dur(r.started, r.finished)}</span></div></div>
+    <div class="gap">${r.status === 'waiting' && r.waiting_for && !/^Waiting \d+ minutes$/.test(r.waiting_for) ? btn('Approve', 'wf-approve', { id: r.id, cls: 'primary' }) + btn('Reject', 'wf-reject', { id: r.id }) : ''}
+      ${active ? btn('Cancel run', 'wf-cancel', { id: r.id, cls: 'danger' }) : btn('Re-run', 'wf-rerun', { id: r.id, cls: 'primary' }) + (OD.can('admin') ? btn('', 'wf-delrun', { id: r.id, icon: 'trash', cls: 'danger', extra: 'aria-label="Delete this run"' }) : '')}</div></div>
+  ${r.status === 'waiting' && r.waiting_for ? `<div class="banner warn">${OD.icon('alert')}<div>${esc(r.waiting_for)}</div></div>` : ''}
+  <div class="wf-view mt"><nav class="card wf-steps" aria-label="Steps">
+    <button type="button" class="wf-st ${SEL === 'all' ? 'sel' : ''}" data-act="wf-sel" data-id="all"><span class="wf-ic idle">≡</span><span class="grow">Full log</span></button>
+    ${st.map(x => `<button type="button" class="wf-st ${SEL === x.i ? 'sel' : ''}" data-act="wf-sel" data-id="${x.i}">${gl(x.status)}<span class="grow">${x.i + 1}. ${esc(x.name)}</span><span class="muted wf-d" data-s="${x.started || ''}" data-f="${x.finished || ''}">${x.started ? dur(x.started, x.finished) : ''}</span></button>`).join('')}</nav>
+  <div class="card wf-logbox"><div class="wf-loghead"><b>${cur ? esc(cur.name) : 'Full log'}</b> ${cur ? `<span class="muted">${(GL[cur.status] || GL.pending)[2]}</span>` : ''}</div>
+    <pre class="wf-log" id="wf-log" tabindex="0" data-no-i18n>${esc(logHtml.trim() || (cur && cur.status === 'pending' ? 'Waiting for earlier steps…' : cur && cur.status === 'running' ? 'Running…' : 'No output.'))}</pre></div></div>`;
+  const lg = $('#wf-log'); if (lg) { if (stick || first) lg.scrollTop = lg.scrollHeight; else if (prev) lg.scrollTop = prev.scrollTop; }
+  stopPoll();
+  if (active) { const my = OD.renderId; pollT = setTimeout(() => { if (my === OD.renderId && location.pathname.includes('/workflows/run/') && !document.querySelector('.overlay')) paintRun($('#view'), rid, false); else if (my === OD.renderId) { stopPoll(); pollT = setTimeout(() => paintRun($('#view'), rid, false), 1500); } }, 1500); }
 }
 
 /* ---------- editor ---------- */
@@ -88,6 +137,7 @@ async function editor(w) {
   });
 }
 
+document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList && e.target.classList.contains('wf-run')) { e.preventDefault(); e.target.click(); } });
 const note = (title, ok, fn) => OD.modal({ title, ok, body: field('Note (optional)', 'note', { ph: 'Shown in the run log' }), onOk: async el => { await fn(OD.formData(el).note || ''); OD.render(); } });
 Object.assign(OD.acts, {
   'wf-new': () => editor(),
@@ -97,7 +147,15 @@ Object.assign(OD.acts, {
   'wf-del': el => OD.confirm('Delete this workflow and its history?', async () => { await api('/workflows/' + el.dataset.id, { method: 'DELETE' }); OD.render(); }, { ok: 'Delete' }),
   'wf-approve': el => note('Approve', 'Approve', n => api(`/workflows/runs/${el.dataset.id}/approve`, { method: 'POST', body: { note: n } })),
   'wf-reject': el => note('Reject', 'Reject', n => api(`/workflows/runs/${el.dataset.id}/reject`, { method: 'POST', body: { note: n } })),
-  'wf-log': async el => { const r = await api('/workflows/runs/' + el.dataset.id); OD.modal({ title: `Run #${r.id} — ${r.workflow_name}`, wide: true, footer: false, body: `<div style="margin-bottom:10px">${badge(r.status, STATUS[r.status])} <span class="muted">${esc(r.trigger)}</span>${['running', 'waiting'].includes(r.status) ? ' ' + btn('Cancel run', 'wf-cancel', { id: r.id, cls: 'sm danger' }) : ''}</div><pre class="out">${esc(r.log || '(nothing yet)')}</pre>` }); },
-  'wf-cancel': el => OD.confirm('Cancel this run?', async () => { await api(`/workflows/runs/${el.dataset.id}/cancel`, { method: 'POST' }); document.querySelector('.modal-backdrop, .overlay')?.remove(); OD.render(); }, { ok: 'Cancel run' }),
+  'wf-cancel': el => OD.confirm('Cancel this run?', async () => { await api(`/workflows/runs/${el.dataset.id}/cancel`, { method: 'POST' }); OD.render(); }, { ok: 'Cancel run' }),
+  'wf-open': el => OD.go('/workflows/run/' + el.dataset.id),
+  'wf-back': () => OD.go('/workflows'),
+  'wf-sel': el => { SEL = el.dataset.id === 'all' ? 'all' : +el.dataset.id; paintRun($('#view'), +location.pathname.split('/').pop(), false); },
+  'wf-st': el => { FILTER.st = el.dataset.id; paint(); },
+  'wf-pick': el => { FILTER.wf = +el.value; paint(); },
+  'wf-filter': el => { FILTER.wf = +el.dataset.id; paint(); document.getElementById('wf-runs-box')?.scrollIntoView({ behavior: 'smooth' }); },
+  'wf-rerun': async el => { const r = await api(`/workflows/runs/${el.dataset.id}/rerun`, { method: 'POST' }); OD.go('/workflows/run/' + r.run_id); },
+  'wf-delrun': el => OD.confirm('Delete this run and its log?', async () => { await api('/workflows/runs/' + el.dataset.id, { method: 'DELETE' }); OD.go('/workflows'); }, { ok: 'Delete' }),
+  'wf-clear': () => OD.confirm(FILTER.wf ? 'Delete all finished runs of this workflow? Runs that are still running or waiting stay.' : 'Delete all finished runs of every workflow? Runs that are still running or waiting stay.', async () => { const r = await api('/workflows/runs' + (FILTER.wf ? '?workflow_id=' + FILTER.wf : ''), { method: 'DELETE' }); OD.toast(r.removed + ' run' + (r.removed === 1 ? '' : 's') + ' cleared', 'ok'); paint(); }, { ok: 'Clear runs', danger: true }),
 });
 })();

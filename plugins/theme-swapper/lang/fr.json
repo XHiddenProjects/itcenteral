@@ -1,0 +1,20 @@
+{
+ "name": "Français",
+ "strings": {
+  "Amber": "Ambre",
+  "Cherry": "Cerise",
+  "Coffee": "Café",
+  "Forest": "Forêt",
+  "Graphite": "Graphite",
+  "Indigo": "Indigo",
+  "Lavender": "Lavande",
+  "Mint": "Menthe",
+  "Nord": "Nord",
+  "Ocean": "Océan",
+  "Rose": "Rose",
+  "Slate": "Ardoise",
+  "Solarized": "Solarized",
+  "Sunset": "Coucher de soleil",
+  "Teal": "Sarcelle"
+ }
+}

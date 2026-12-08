@@ -54,7 +54,7 @@ def _protocol(os_family: str, ports: list[int]) -> str:
     return "ssh"
 
 
-def adopt(asset: dict, os_family: str, credential_id: int | None, name: str | None = None, managed_by: str = "manual") -> int:
+def adopt(asset: dict, os_family: str, credential_id: int | None, name: str | None = None, managed_by: str = "manual", pre: dict | None = None) -> int:
     """Turn a discovered host into a managed device (or return the existing one with that address)."""
     from . import ops
     ex = db.one("SELECT id FROM devices WHERE address=?", (asset["address"],))
@@ -65,6 +65,8 @@ def adopt(asset: dict, os_family: str, credential_id: int | None, name: str | No
     did = db.insert("devices", name=names.short_name(name or asset.get("hostname") or "") or asset["address"], address=asset["address"],
                     os_family=os_family, protocol=_protocol(os_family, ports), credential_id=credential_id, created=time.time(),
                     managed_by=managed_by)
+    if pre:  # trust data supplied by the enrolment script, applied before the first scan so it connects cleanly
+        db.update("devices", did, **pre)
     db.sync_assets()
     d = db.one("SELECT name FROM devices WHERE id=?", (did,))
     hooks.emit("device.created", {"device_id": did, "name": d["name"], "address": asset["address"], "via": managed_by})
@@ -100,7 +102,7 @@ def tick(force: bool = False) -> None:
         scanned: list[str] = []
         for r in ranges:
             try:
-                found_all += network.discover(r, timeout=0.3)
+                found_all += network.discover(r, timeout=0.8)
                 scanned.append(r)
             except Exception as e:  # noqa: BLE001 - one bad range must not stop the others
                 logger.warning("live discovery of %s failed: %r", r, e)
@@ -146,17 +148,24 @@ def _refresh_status(seen: set[str], ranges: list[str]) -> None:
                 hooks.emit("device.offline", {"device_id": d["id"], "name": d["name"]})
 
 
-def enroll(ip: str, name: str, os_family: str) -> dict:
-    """Self-enrolment: add the calling machine (address = where the request came from)."""
+def enroll(ip: str, name: str, os_family: str, tls_sha256: str | None = None, winrm_port: int | None = None) -> dict:
+    """Self-enrolment: add the calling machine (address = where the request came from).
+    Re-running it on a known machine refreshes what the server trusts: the SSH host key is forgotten (re-pinned on the next
+    connect) and, for Windows, the WinRM certificate fingerprint reported by the script replaces any older one."""
     cfg = config()
-    ex = db.one("SELECT id FROM devices WHERE address=?", (ip,))
+    ex = db.one("SELECT id,protocol FROM devices WHERE address=?", (ip,))
+    fix: dict = {}
+    if os_family == "windows" and tls_sha256:
+        fix = {"tls_pin": tls_sha256, "protocol": "winrm-https", "port": winrm_port if winrm_port and winrm_port != 5986 else None}
+    elif os_family != "windows":
+        fix = {"host_key": None}
     if ex:
-        db.update("devices", ex["id"], status="online", last_seen=time.time())
-        return {"device_id": ex["id"], "created": False}
+        db.update("devices", ex["id"], status="online", last_seen=time.time(), **fix)
+        return {"device_id": ex["id"], "created": False, "trust_refreshed": bool(fix)}
     cid = cfg.get("cred_windows") if os_family == "windows" else cfg.get("cred_unix")
     cid = cid if cid and db.one("SELECT 1 FROM credentials WHERE id=?", (cid,)) else None
-    asset = {"address": ip, "hostname": name, "ports": []}
+    asset = {"address": ip, "hostname": name, "ports": [5986] if fix.get("tls_pin") else []}
     if not db.one("SELECT 1 FROM net_assets WHERE address=?", (ip,)):
         db.insert("net_assets", address=ip, hostname=names.short_name(name), os_guess=os_family, first_seen=time.time(), last_seen=time.time())
-    did = adopt(asset, os_family, cid, name=name, managed_by="enrolled")
-    return {"device_id": did, "created": True, "credential": bool(cid)}
+    did = adopt(asset, os_family, cid, name=name, managed_by="enrolled", pre=fix if fix.get("tls_pin") else None)
+    return {"device_id": did, "created": True, "credential": bool(cid), "trust_refreshed": bool(fix)}

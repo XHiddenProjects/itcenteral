@@ -430,6 +430,8 @@ class EnrollIn(BaseModel):
     token: str = Field(max_length=100)
     name: str = Field(min_length=1, max_length=100)
     os_family: Literal["windows", "linux", "macos"]
+    tls_sha256: Optional[str] = Field(None, pattern=r"^[0-9A-Fa-f]{64}$")   # Windows: fingerprint of the WinRM certificate the script just created
+    winrm_port: Optional[int] = Field(None, ge=1, le=65535)
 
 
 @router.post("/enroll")
@@ -442,7 +444,7 @@ def enroll(body: EnrollIn, request: Request):
         raise HTTPException(403, "Invalid enrolment token")
     if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
         raise HTTPException(400, "Enrolment needs an IPv4 source address")
-    res = live.enroll(ip, body.name, body.os_family)
+    res = live.enroll(ip, body.name, body.os_family, (body.tls_sha256 or "").lower() or None, body.winrm_port)
     db.audit("enroll", "device_enroll", body.name, ip, ip)
     return res
 
@@ -737,7 +739,7 @@ def list_workflows(user: dict = Depends(require("technician"))):
 
 @router.get("/workflows/runs")
 def list_runs(workflow_id: int = 0, user: dict = Depends(require("technician"))):
-    sql, args = "SELECT id,workflow_id,workflow_name,status,trigger,started,finished,started_by,waiting_for,step_index FROM workflow_runs", []
+    sql, args = "SELECT id,workflow_id,workflow_name,status,trigger,started,finished,started_by,waiting_for,step_index,steps_state FROM workflow_runs", []
     if workflow_id:
         sql += " WHERE workflow_id=?"; args.append(workflow_id)
     return db.q(sql + " ORDER BY id DESC LIMIT 100", args)
@@ -749,6 +751,27 @@ def get_run(rid: int, user: dict = Depends(require("technician"))):
     if not r:
         raise HTTPException(404, "Not found")
     return r
+
+
+@router.delete("/workflows/runs")
+def clear_runs(workflow_id: int = 0, user: dict = Depends(require("admin"))):
+    n = workflows.clear_runs(workflow_id)
+    log(user, "workflow_runs_clear", str(workflow_id or "all"), str(n))
+    return {"removed": n}
+
+
+@router.delete("/workflows/runs/{rid}")
+def delete_run(rid: int, user: dict = Depends(require("admin"))):
+    workflows.delete_run(rid)
+    return {"ok": True}
+
+
+@router.post("/workflows/runs/{rid}/rerun")
+def rerun(rid: int, user: dict = Depends(require("technician"))):
+    r = db.one("SELECT workflow_id FROM workflow_runs WHERE id=?", (rid,))
+    if not r:
+        raise HTTPException(404, "Not found")
+    return {"run_id": workflows.start(r["workflow_id"], "manual", user["username"], {})}
 
 
 @router.post("/workflows/runs/{rid}/approve")

@@ -25,3 +25,7 @@ with the same code) and reload the page. `scripts/lang/keys.txt` lists the Engli
 bundled packs from `scripts/lang/<code>.txt` (one translation per line, same order as `keys.txt`).
 
 Contributions of new or better packs are welcome as pull requests.
+
+## Plugins and themes
+
+Plugins and theme packs can ship their own translations in `lang/<code>.json`; they are merged in while the plugin is enabled and can never replace core wording. See `docs/PLUGINS.md`.

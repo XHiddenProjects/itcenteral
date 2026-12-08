@@ -78,6 +78,39 @@ def python_allowed() -> bool:
     return bool(db.get_setting("plugins_allow_python", False))
 
 
+LANG_RE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
+MAX_LANG_STRINGS, MAX_LANG_TEXT = 2000, 2000
+
+
+def lang_packs(code: str | None = None) -> dict[str, dict]:
+    """Translations shipped by ENABLED plugins and themes: <plugin>/lang/<code>.json = {"name": "Français", "rtl": false, "strings": {English: translation}}.
+    Returns {code: {"name", "rtl", "strings"}} (or just one code). Plain text only, size-limited; the host merges them under the core strings."""
+    out: dict[str, dict] = {}
+    for pid, p in discover().items():
+        if pid not in enabled_ids():
+            continue
+        d = p["dir"] / "lang" if "dir" in p else None
+        if not d or not d.is_dir():
+            continue
+        for f in sorted(d.glob("*.json")):
+            if not LANG_RE.match(f.stem) or (code and f.stem != code) or f.stat().st_size > 512 * 1024:
+                continue
+            try:
+                data = json.loads(f.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            slot = out.setdefault(f.stem, {"name": "", "rtl": False, "strings": {}})
+            if isinstance(data.get("name"), str) and not slot["name"]:
+                slot["name"] = data["name"][:60]
+            slot["rtl"] = slot["rtl"] or bool(data.get("rtl"))
+            for k, v in list((data.get("strings") or {}).items())[:MAX_LANG_STRINGS]:
+                if isinstance(k, str) and isinstance(v, str) and 0 < len(k) <= MAX_LANG_TEXT and len(v) <= MAX_LANG_TEXT:
+                    slot["strings"].setdefault(k, v)
+    return out
+
+
 def public_info(pid: str, p: dict) -> dict:
     m = p["manifest"]
     return {
@@ -88,6 +121,7 @@ def public_info(pid: str, p: dict) -> dict:
         "hooks": [h for h in (m.get("hooks") or []) if isinstance(h, str)][:30],
         "themes": [{"id": t.get("id"), "name": t.get("name"), "dark": bool(t.get("dark")), "family": t.get("family")} for t in (m.get("themes") or []) if isinstance(t, dict)],
         "ui": bool(m.get("ui")),
+        "languages": sorted(f.stem for f in (p["dir"] / "lang").glob("*.json") if LANG_RE.match(f.stem)) if "dir" in p and (p["dir"] / "lang").is_dir() else [],
     }
 
 
