@@ -343,7 +343,8 @@ def run_backup(actor: str = "schedule") -> dict:
                 remote_msg = "; copied to the SFTP server"
             except Exception as e:  # noqa: BLE001 - the local copy still exists
                 logger.warning("SFTP backup copy failed: %r", e)
-                remote_msg = "; SFTP copy FAILED: " + (str(e) if isinstance(e, UserError) else "could not copy (" + type(e).__name__ + "); see the server log")
+                remote_msg = ("; SFTP copy FAILED: the server refused the settings or host key, details are in the server log" if isinstance(e, UserError)
+                              else "; SFTP copy FAILED: could not copy, details are in the server log")
         status = f"{name} ({len(data) // 1024} KB){remote_msg}"
         p = policy()
         p["last_run"], p["last_status"] = time.time(), ("failed: " if "FAILED" in remote_msg else "ok: ") + status
@@ -354,14 +355,13 @@ def run_backup(actor: str = "schedule") -> dict:
         return {"name": name, "size": len(data), "removed": removed, "message": status}
     except Exception as e:
         p = policy()
-        why = str(e) if isinstance(e, PublicError) else "unexpected error (" + type(e).__name__ + "); see the server log"
         logger.warning("backup failed: %r", e)
-        p["last_run"], p["last_status"] = time.time(), "failed: " + why[:200]
+        p["last_run"], p["last_status"] = time.time(), "failed: details are in the server log"
         db.set_setting("backup_policy", p)
-        hooks.emit("backup.failed", {"error": why[:200]})
+        hooks.emit("backup.failed", {"error": "see the server log"})
         if isinstance(e, PublicError):
             raise
-        raise UserError("Backup failed: " + why)
+        raise UserError("Backup failed; details are in the server log")
     finally:
         _lock.release()
 
