@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cryptography import x509
 
 from . import actions, connectors, db, hooks, network
-from .errors import UserError
+from .errors import PublicError, UserError
 
 logger = logging.getLogger("itcenteral.certs")
 PORTS = {5986: "WinRM HTTPS", 3389: "Remote Desktop", 636: "LDAPS", 443: "HTTPS", 8443: "HTTPS (8443)"}
@@ -106,7 +106,8 @@ def check_device(device: dict, remote: bool = True) -> dict:
         try:
             certs += _store(device)
         except Exception as e:  # noqa: BLE001 - the port probe still counts
-            err = str(e)[:200]
+            logger.info("certificate store read of %s failed: %r", device.get("name"), e)
+            err = str(e)[:200] if isinstance(e, PublicError) else "could not read the certificate store (" + type(e).__name__ + ")"
     soonest = min((c["not_after"] for c in certs), default=None)
     db.update("devices", device["id"], cert_expiry=soonest, cert_checked=time.time(), cert_info=json.dumps({"certs": certs, "error": err}))
     if soonest is not None and _days(soonest) <= warn_days() and not device.get("_quiet"):

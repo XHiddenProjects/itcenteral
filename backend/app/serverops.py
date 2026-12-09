@@ -342,7 +342,8 @@ def run_backup(actor: str = "schedule") -> dict:
                     t.close()
                 remote_msg = "; copied to the SFTP server"
             except Exception as e:  # noqa: BLE001 - the local copy still exists
-                remote_msg = "; SFTP copy FAILED: " + (str(e) if isinstance(e, UserError) else type(e).__name__ + ": " + str(e))[:200]
+                logger.warning("SFTP backup copy failed: %r", e)
+                remote_msg = "; SFTP copy FAILED: " + (str(e) if isinstance(e, UserError) else "could not copy (" + type(e).__name__ + "); see the server log")
         status = f"{name} ({len(data) // 1024} KB){remote_msg}"
         p = policy()
         p["last_run"], p["last_status"] = time.time(), ("failed: " if "FAILED" in remote_msg else "ok: ") + status
@@ -353,10 +354,14 @@ def run_backup(actor: str = "schedule") -> dict:
         return {"name": name, "size": len(data), "removed": removed, "message": status}
     except Exception as e:
         p = policy()
-        p["last_run"], p["last_status"] = time.time(), "failed: " + str(e)[:200]
+        why = str(e) if isinstance(e, PublicError) else "unexpected error (" + type(e).__name__ + "); see the server log"
+        logger.warning("backup failed: %r", e)
+        p["last_run"], p["last_status"] = time.time(), "failed: " + why[:200]
         db.set_setting("backup_policy", p)
-        hooks.emit("backup.failed", {"error": str(e)[:200]})
-        raise
+        hooks.emit("backup.failed", {"error": why[:200]})
+        if isinstance(e, PublicError):
+            raise
+        raise UserError("Backup failed: " + why)
     finally:
         _lock.release()
 
@@ -370,12 +375,16 @@ def list_backups() -> list[dict]:
 
 
 def backup_path(name: str) -> Path:
-    if not NAME_RE.match(name):
+    """The backup file called `name`. The path is taken from the folder listing (never built from the request) and checked to be inside it."""
+    if not NAME_RE.fullmatch(name or ""):
         raise UserError("Not a backup file name")
-    f = local_dir() / name
-    if not f.is_file():
-        raise UserError("Backup not found")
-    return f
+    base = os.path.realpath(str(local_dir()))
+    for f in os.scandir(base) if os.path.isdir(base) else []:
+        if f.name == name and f.is_file(follow_symlinks=False):
+            full = os.path.realpath(f.path)
+            if os.path.dirname(full) == base:
+                return Path(full)
+    raise UserError("Backup not found")
 
 
 def verify(name: str, passphrase: str = "") -> dict:
@@ -405,7 +414,8 @@ def verify(name: str, passphrase: str = "") -> dict:
                 c.close()
         mf = json.loads(z.read("MANIFEST.json")) if "MANIFEST.json" in z.namelist() else {}
     except (zipfile.BadZipFile, KeyError, sqlite3.DatabaseError) as e:
-        raise UserError("The backup cannot be read: " + str(e)[:150])
+        logger.info("backup unreadable: %r", e)
+        raise UserError("The backup cannot be read: it is damaged or not an ITCenteral backup")
     return {"ok": res == "ok", "integrity": res, "devices": n_dev, "users": n_usr, "files": z.namelist()[:50], "version": mf.get("version"),
             "has_keys": "vault.key" in z.namelist()}
 
@@ -533,7 +543,8 @@ def start_terminal(command: str, device_ids: list[int], os_family: str, actor: s
                     text += f"\n\nHint: {h}"
             r.update(status="done" if res.rc == 0 else "failed", rc=res.rc, output=text)
         except Exception as e:  # noqa: BLE001
-            r.update(status="failed", output=str(e)[:2000] if isinstance(e, PublicError) else f"{type(e).__name__}: {str(e)[:500]}")
+            logger.warning("terminal run on %s failed: %r", d["name"], e)
+            r.update(status="failed", output=str(e)[:2000] if isinstance(e, PublicError) else f"Unexpected error ({type(e).__name__}); see the server log")
 
     def runner():
         with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as ex:
