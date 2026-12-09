@@ -345,3 +345,11 @@ div.code-toolbar>.toolbar>.toolbar-item>button:hover,div.code-toolbar>.toolbar>.
 .wf-days .chk { margin-right: 10px; }
 .wf-days { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
 .wf-days legend { padding: 0 6px; font-size: 12px; }
+.bk-box { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px 12px; margin: 6px 0; display: flex; flex-direction: column; gap: 8px; }
+.bk-box legend { padding: 0 6px; font-size: 12px; }
+.chk input[type=checkbox], .chk input[type=radio] { flex: none; }
+.pill { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); align-self: flex-start; }
+.pill button { border: 0; background: transparent; color: var(--text); padding: 6px 16px; border-radius: 999px; cursor: pointer; font: inherit; font-size: .85rem; }
+.pill button.on { background: var(--accent, #2563eb); color: #fff; }
+.pill button:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; }
+[hidden] { display: none !important; }

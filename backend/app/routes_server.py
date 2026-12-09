@@ -1,7 +1,7 @@
 """Server management API: health, uptime, backups, certificates and the multi-device terminal (all admin-only)."""
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -56,7 +56,11 @@ class PolicyIn(BaseModel):
     local_dir: str = Field("", max_length=500)
     keep_last: int = Field(7, ge=0, le=1000)
     keep_days: int = Field(30, ge=0, le=3650)
-    include_keys: bool = False
+    local_enabled: bool = True
+    os_target: str = Field("", max_length=300)
+    days: list[int] = Field(default_factory=list, max_length=7)
+    scope: str = Field("custom", pattern="^(full|custom)$")
+    items: list[str] = Field(default_factory=list, max_length=12)
     passphrase: str = Field("", max_length=200)
     clear_passphrase: bool = False
     remote: RemoteIn = RemoteIn()
@@ -64,7 +68,7 @@ class PolicyIn(BaseModel):
 
 @router.get("/backups")
 def backups(user: dict = Depends(require("admin"))):
-    return {"policy": serverops.public_policy(), "items": serverops.list_backups()}
+    return {"policy": serverops.public_policy(), "items": serverops.list_backups(), "pending": serverops.pending_restore()}
 
 
 @router.put("/backups/policy")
@@ -76,7 +80,19 @@ def backup_policy(body: PolicyIn, user: dict = Depends(require("admin"))):
 
 @router.post("/backups/run")
 def backup_run(user: dict = Depends(require("admin"))):
+    """A backup of the whole operating system can take hours, so it runs as a background task (watch it under Jobs & tasks)."""
+    pol = serverops.policy()
+    if "system" in serverops.selected_items(pol):
+        return {"task_id": ops.submit("backup", "server backup", lambda lg: lg(serverops.run_backup(user["username"], lg)["message"]), user["username"])}
     return serverops.run_backup(user["username"])
+
+
+@router.get("/backups/remote")
+def backups_remote(user: dict = Depends(require("admin"))):
+    try:
+        return {"items": serverops.remote_backups()}
+    except Exception:  # noqa: BLE001
+        raise HTTPException(502, "Could not list the SFTP server; check its settings and host key (details are in the server log)")
 
 
 @router.get("/backups/{name}")
@@ -93,6 +109,25 @@ class VerifyIn(BaseModel):
 @router.post("/backups/{name}/verify")
 def backup_verify(name: str, body: VerifyIn, user: dict = Depends(require("admin"))):
     return serverops.verify(name, body.passphrase)
+
+
+class RestoreIn(BaseModel):
+    items: list[str] = Field(min_length=1, max_length=12)
+    passphrase: str = Field("", max_length=200)
+
+
+@router.post("/backups/{name}/restore")
+def backup_restore(name: str, body: RestoreIn, user: dict = Depends(require("admin"))):
+    """Stage a restore. Nothing changes until the server restarts; then the replaced files are kept in a restore-previous folder."""
+    res = serverops.stage_restore(name, body.items, body.passphrase)
+    log(user, "backup_restore_staged", name, ",".join(res["items"]))
+    return res
+
+
+@router.delete("/backups/restore")
+def backup_restore_cancel(user: dict = Depends(require("admin"))):
+    serverops.cancel_restore()
+    return {"ok": True}
 
 
 @router.delete("/backups/{name}")

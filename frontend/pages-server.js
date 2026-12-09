@@ -2,6 +2,8 @@
 (() => {
 'use strict';
 const { esc, api, icon, badge, fmt, table, card, btn, field, tabs, $, $$ } = OD;
+const DAYN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const DEST_OF = o => o.local_enabled && o.remote.enabled ? 'both' : o.remote.enabled ? 'remote' : 'local';
 let TAB = 'health', TJOB = null, TT = null;
 const bytes = n => n == null ? '—' : n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 const dur = s => s < 60 ? s + 's' : s < 3600 ? Math.round(s / 60) + ' min' : s < 86400 ? (s / 3600).toFixed(1) + ' h' : (s / 86400).toFixed(1) + ' d';
@@ -36,27 +38,39 @@ async function health(p) {
 async function backups(p) {
   const [b, creds] = await Promise.all([api('/server/backups'), api('/credentials').catch(() => [])]);
   const o = b.policy, r = o.remote;
-  p.innerHTML = `${card('Schedule and retention', `<form id="bk-form" class="stack">
+  p.innerHTML = `${b.pending ? `<div class="banner warn">${icon('alert')}<div>A restore of <b>${esc(b.pending.items.join(', '))}</b> is staged. It is applied when ITCenteral restarts; the files it replaces are kept in a <code>restore-previous-…</code> folder in the data folder.</div><div class="gap">${btn('Cancel restore', 'sv-bk-cancel', { cls: 'sm' })}</div></div>` : ''}${card('Schedule and retention', `<form id="bk-form" class="stack">
     ${field('Back up automatically', 'enabled', { type: 'checkbox', value: o.enabled })}
-    <div class="row2">${field('Every (hours)', 'interval_hours', { type: 'number', value: o.interval_hours, attrs: 'min="1"' })}${field('Or once a day at (server time, optional)', 'time', { type: 'time', value: o.time })}</div>
+    <fieldset class="wf-days"><legend>Back up on these days (none ticked = use the interval below)</legend>${DAYN.map((d, i) => `<label class="chk"><input type="checkbox" name="day${i}" ${(o.days || []).includes(i) ? 'checked' : ''}> ${d}</label>`).join(' ')}</fieldset>
+    <div class="row2">${field('At (server time; needed with days, default 02:00)', 'time', { type: 'time', value: o.time })}${field('Otherwise every (hours)', 'interval_hours', { type: 'number', value: o.interval_hours, attrs: 'min="1"' })}</div>
+    <fieldset class="bk-box"><legend>What to back up</legend>
+      <label class="chk"><input type="radio" name="scope" value="full" ${o.scope === 'full' ? 'checked' : ''}> <b>Full server</b> — everything below (like a full Windows Server Backup)</label>
+      <label class="chk"><input type="radio" name="scope" value="custom" ${o.scope !== 'full' ? 'checked' : ''}> <b>Custom</b> — only the items I tick</label>
+      <div id="bk-items" class="stack">${Object.entries(o.components).map(([k, l]) => `<label class="chk"><input type="checkbox" name="item_${k}" ${o.scope === 'full' || (o.items || []).includes(k) ? 'checked' : ''} ${o.scope === 'full' ? 'disabled' : ''}> ${esc(l)}</label>`).join('')}</div></fieldset>
     <div class="row2">${field('Keep the newest', 'keep_last', { type: 'number', value: o.keep_last, attrs: 'min="0"', hint: 'backups (0 = no count limit)' })}${field('Delete backups older than (days)', 'keep_days', { type: 'number', value: o.keep_days, attrs: 'min="0"', hint: '0 = never by age. A backup is kept if either rule keeps it.' })}</div>
-    ${field('Local folder', 'local_dir', { value: o.local_dir, ph: o.effective_dir, hint: 'Full path; leave empty for the default inside the data folder. A mounted network share works here too.' })}
-    ${field('Include the encryption keys (vault.key, jwt.key)', 'include_keys', { type: 'checkbox', value: o.include_keys })}
-    ${field('Passphrase to seal backups', 'passphrase', { type: 'password', ph: o.passphrase_set ? '•••••••• (set — leave empty to keep)' : 'at least 8 characters', hint: 'Required when keys are included. Without the keys, a restored database cannot decrypt saved passwords.' })}
-    <h4>Copy to an SFTP server (optional)</h4>
-    ${field('Also copy backups over SFTP', 'r_enabled', { type: 'checkbox', value: r.enabled })}
+    <fieldset class="bk-box"><legend>Where backups go</legend>
+    <input type="hidden" name="dest" value="${esc(DEST_OF(o))}">
+    <div class="pill" role="group" aria-label="Backup destination">${[['local', 'This server'], ['remote', 'SFTP server'], ['both', 'Both']].map(([k, l]) => `<button type="button" data-act="sv-dest" data-id="${k}" class="${DEST_OF(o) === k ? 'on' : ''}" aria-pressed="${DEST_OF(o) === k}">${l}</button>`).join('')}</div>
+
+    <div id="bk-sec-local" class="stack" ${DEST_OF(o) === 'remote' ? 'hidden' : ''}>${field('Local folder', 'local_dir', { value: o.local_dir, ph: o.effective_dir, hint: 'Full path; leave empty for the default inside the data folder. A mounted network share works here too.' })}</div>
+    ${field('Passphrase to seal backups', 'passphrase', { type: 'password', ph: o.passphrase_set ? '•••••••• (set — leave empty to keep)' : 'at least 8 characters', hint: 'Required for a full backup or when the keys or HTTPS key are ticked. Without the keys, a restored database cannot decrypt saved passwords.' })}
+
+    <div id="bk-sec-remote" class="stack" ${DEST_OF(o) === 'local' ? 'hidden' : ''}>
     <div class="row2">${field('Host', 'r_host', { value: r.host })}${field('Port', 'r_port', { type: 'number', value: r.port })}</div>
     <div class="row2">${field('Remote folder', 'r_path', { value: r.path, ph: '/backups/itcenteral' })}${field('Saved credential', 'r_cred', { opts: [['', '— choose —'], ...creds.filter(c => c.kind === 'ssh_password' || c.kind === 'ssh_key' || c.kind === 'password').map(c => [c.id, c.name + ' (' + c.username + ')'])], value: r.credential_id || '' })}</div>
-    <div class="hint">The server's host key is trusted the first time and checked on every copy after that. Old backups on the server are removed by the same retention rules.</div>
+    <div class="hint">The server's host key is trusted the first time and checked on every copy after that. Old backups on the server are removed by the same retention rules. With only “SFTP server” chosen, nothing stays on this server.</div></fieldset></div>
+    <label class="f"><span>${o.host.os === 'Windows' ? 'Windows Server Backup image target (a drive such as E: or a share such as \\\\nas\\backups)' : o.host.os === 'macOS' ? 'Operating-system image target (leave empty to use Time Machine, or a full-system archive when it is not set up)' : 'Operating-system image'}</span>${o.host.os === 'Linux' ? '<span class="hint">The whole system is archived (tar, every local disk) next to the data backup in the folder or SFTP server chosen above.</span>' : `<input name="os_target" value="${esc(o.os_target || '')}" placeholder="${o.host.os === 'Windows' ? 'E:' : ''}" spellcheck="false">`}</label>
+    <div id="bk-host" class="hint">${o.host.notes.length ? icon('alert') + ' ' + o.host.notes.map(esc).join(' ') : `This server runs ${esc(o.host.os)} and is ready for whole-system backups.`}</div>
     <div class="gap">${btn('Save policy', 'sv-bk-save', { cls: 'primary' })}${btn('Back up now', 'sv-bk-run')}</div>
     ${o.last_status ? `<div class="hint">Last run ${fmt.ago(o.last_run)}: ${esc(o.last_status)}</div>` : ''}</form>`)}
-  ${card('Backups', table([{ h: 'File', f: x => `<code>${esc(x.name)}</code>` }, { h: 'Size', f: x => bytes(x.size) }, { h: 'Created', f: x => fmt.date(x.ts) }, { h: 'Sealed', f: x => x.sealed ? badge('yes', 'ok') : badge('no', 'unknown') },
-    { h: '', cls: 'right nowrap', f: x => btn('Verify', 'sv-bk-verify', { id: x.name, cls: 'sm' }) + ' ' + btn('Download', 'sv-bk-dl', { id: x.name, cls: 'sm' }) + ' ' + btn('', 'sv-bk-del', { id: x.name, icon: 'trash', cls: 'sm danger', extra: 'aria-label="Delete"' }) }], b.items, { empty: 'No backups yet' }) +
-    `<p class="hint">Restore: stop ITCenteral, unzip the backup (open sealed <code>.itcbak</code> files with “Verify” first to check the passphrase), put <code>itcenteral.db</code> (and the key files) in the data folder and start it again.</p>`)}`;
+  ${card('Backups', table([{ h: 'File', f: x => `<code>${esc(x.name)}</code>` }, { h: 'Size', f: x => bytes(x.size) }, { h: 'Created', f: x => fmt.date(x.ts) }, { h: 'Contents', f: x => x.kind === 'os' ? 'Operating system' : 'Data' }, { h: 'Sealed', f: x => x.sealed ? badge('yes', 'ok') : badge('no', 'unknown') },
+    { h: '', cls: 'right nowrap', f: x => btn('Verify', 'sv-bk-verify', { id: x.name, cls: 'sm' }) + ' ' + (x.kind === 'os' ? '' : btn('Restore…', 'sv-bk-restore', { id: x.name, cls: 'sm' }) + ' ') + btn('Download', 'sv-bk-dl', { id: x.name, cls: 'sm' }) + ' ' + btn('', 'sv-bk-del', { id: x.name, icon: 'trash', cls: 'sm danger', extra: 'aria-label="Delete"' }) }], b.items, { empty: 'No backups yet' }) +
+    (r.enabled ? `<div class="gap">${btn('Show backups on the SFTP server', 'sv-bk-remote', { cls: 'sm' })}</div><div id="bk-remote"></div>` : '') + `<p class="hint"><b>Restore…</b> lets you pick which items to bring back. The choice is staged and applied the next time ITCenteral starts (restart it from Settings, Server); nothing is deleted, the replaced files are moved to a <code>restore-previous-…</code> folder. The operating-system part is restored with the system's own tools: Windows Recovery Environment / <code>wbadmin start sysrecovery</code>, a Linux live system and <code>tar -xpf</code>, or macOS Recovery.</p>`)}`;
 }
-const readPolicy = () => { const f = $('#bk-form'), v = n => f.elements[n]; return { enabled: v('enabled').checked, interval_hours: +v('interval_hours').value || 24, time: v('time').value, keep_last: +v('keep_last').value || 0, keep_days: +v('keep_days').value || 0,
-  local_dir: v('local_dir').value.trim(), include_keys: v('include_keys').checked, passphrase: v('passphrase').value,
-  remote: { enabled: v('r_enabled').checked, host: v('r_host').value.trim(), port: +v('r_port').value || 22, path: v('r_path').value.trim(), credential_id: +v('r_cred').value || null } }; };
+const readPolicy = () => { const f = $('#bk-form'), v = n => f.elements[n], scope = f.elements.scope.value;
+  return { enabled: v('enabled').checked, days: DAYN.map((_, i) => i).filter(i => v('day' + i).checked), interval_hours: +v('interval_hours').value || 24, time: v('time').value, scope,
+  items: [...f.querySelectorAll('[name^=item_]')].filter(e => e.checked).map(e => e.name.slice(5)),
+  keep_last: +v('keep_last').value || 0, keep_days: +v('keep_days').value || 0, local_enabled: v('dest').value !== 'remote', local_dir: v('local_dir').value.trim(), os_target: f.elements.os_target ? f.elements.os_target.value.trim() : '', passphrase: v('passphrase').value,
+  remote: { enabled: v('dest').value !== 'local', host: v('r_host').value.trim(), port: +v('r_port').value || 22, path: v('r_path').value.trim(), credential_id: +v('r_cred').value || null } }; };
 
 /* ---------- certificates ---------- */
 const CS = { ok: ['ok', 'ok'], soon: ['expiring', 'high'], expired: ['expired', 'critical'], unknown: ['not checked', 'unknown'] };
@@ -105,12 +119,21 @@ Object.assign(OD.acts, {
   'sv-vacuum': async () => { const r = await api('/server/db/vacuum', { method: 'POST' }); OD.toast(`Compacted: ${bytes(r.before)} → ${bytes(r.after)}`, 'ok'); pane(); },
   'sv-prune': () => OD.confirm('Delete audit entries older than a year, hook logs older than 30 days, tasks older than 90 days and uptime history older than 400 days?', async () => { const r = await api('/server/prune', { method: 'POST' }); OD.toast('Removed ' + Object.values(r).reduce((a, b) => a + b, 0) + ' old records', 'ok'); pane(); }, { ok: 'Delete', title: 'Delete old records' }),
   'sv-bk-save': async () => { try { await api('/server/backups/policy', { method: 'PUT', body: readPolicy() }); OD.toast('Backup policy saved', 'ok'); pane(); } catch (e) { OD.toast(e.message, 'err'); } },
-  'sv-bk-run': async el => { el.disabled = true; try { const r = await api('/server/backups/run', { method: 'POST' }); OD.toast('Backup created: ' + r.name, 'ok'); } catch (e) { OD.toast(e.message, 'err'); } pane(); },
+  'sv-bk-run': async el => { el.disabled = true; try { const r = await api('/server/backups/run', { method: 'POST' }); OD.toast(r.task_id ? 'Backup started. A whole-server backup can take a long time: follow it under Jobs & tasks.' : 'Backup created: ' + r.name, 'ok'); } catch (e) { OD.toast(e.message, 'err'); } pane(); },
   'sv-bk-dl': el => OD.download('/server/backups/' + encodeURIComponent(el.dataset.id), el.dataset.id),
   'sv-bk-del': el => OD.confirm('Delete this backup?', async () => { await api('/server/backups/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' }); pane(); }, { ok: 'Delete' }),
+  'sv-bk-remote': async () => { const box = $('#bk-remote'); try { const r = await api('/server/backups/remote'); box.innerHTML = table([{ h: 'File on the SFTP server', f: x => `<code>${esc(x.name)}</code>` }, { h: 'Size', f: x => bytes(x.size) }, { h: 'Created', f: x => fmt.date(x.ts) }], r.items, { empty: 'Nothing there yet' }); } catch (e) { box.innerHTML = `<div class="banner warn">${esc(e.message)}</div>`; } },
+  'sv-dest': el => { const k = el.dataset.id; $('#bk-form [name=dest]').value = k; $$('#bk-form [data-act=sv-dest]').forEach(b => { const on = b.dataset.id === k; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    $('#bk-sec-local').hidden = k === 'remote'; $('#bk-sec-remote').hidden = k === 'local'; },
+  'sv-bk-cancel': async () => { await api('/server/backups/restore', { method: 'DELETE' }); pane(); },
+  'sv-bk-restore': async el => {
+    const name = el.dataset.id, b = await api('/server/backups'), comps = b.policy.components, sealed = name.endsWith('.itcbak');
+    const m = OD.modal({ title: 'Restore from ' + name, ok: 'Stage restore', wide: false, body: `<p class="hint">Choose what to restore. It is applied when ITCenteral restarts; replaced files are kept.</p>${Object.entries(comps).map(([k, l]) => `<label class="chk"><input type="checkbox" name="rs_${k}" ${['database', 'config'].includes(k) ? 'checked' : ''}> ${esc(l)}</label>`).join('<br>')}${sealed ? field('Passphrase (empty = the saved one)', 'pw', { type: 'password' }) : ''}`,
+      onOk: async () => { try { const items = Object.keys(comps).filter(k => $(`[name=rs_${k}]`, m.el).checked); const r = await api(`/server/backups/${encodeURIComponent(name)}/restore`, { method: 'POST', body: { items, passphrase: sealed ? $('[name=pw]', m.el).value : '' } }); OD.toast(`Staged ${r.items.join(', ')}. Restart ITCenteral to apply.`, 'ok'); pane(); } catch (e) { OD.toast(e.message, 'err'); return false; } } });
+  },
   'sv-bk-verify': async el => {
     const name = el.dataset.id, run = async pw => { try { const r = await api(`/server/backups/${encodeURIComponent(name)}/verify`, { method: 'POST', body: { passphrase: pw || '' } });
-      OD.modal({ title: 'Backup check', body: `<p>${r.ok ? badge('readable and intact', 'ok') : badge('database problem: ' + esc(r.integrity), 'critical')}</p><dl class="kv"><dt>Created by version</dt><dd>${esc(r.version || '—')}</dd><dt>Devices</dt><dd>${r.devices}</dd><dt>Users</dt><dd>${r.users}</dd><dt>Encryption keys inside</dt><dd>${r.has_keys ? 'yes' : 'no'}</dd></dl>`, footer: false }); } catch (e) { OD.toast(e.message, 'err'); } };
+      OD.modal({ title: 'Backup check', body: `<p>${r.ok ? badge('readable and intact', 'ok') : badge('database problem: ' + esc(r.integrity), 'critical')}</p><dl class="kv"><dt>Created by version</dt><dd>${esc(r.version || '—')}</dd>${r.kind === 'os' ? `<dt>Files in the archive</dt><dd>${r.files}</dd>${r.bytes ? `<dt>Size when unpacked</dt><dd>${bytes(r.bytes)}</dd>` : ''}${r.note ? `<dt>Note</dt><dd><pre class="wf-log">${esc(r.note)}</pre></dd>` : ''}` : `<dt>Devices</dt><dd>${r.devices ?? '—'}</dd><dt>Users</dt><dd>${r.users ?? '—'}</dd>`}<dt>Contains</dt><dd>${r.scope === 'full' ? 'full server: ' : ''}${esc(r.items.join(', '))}</dd></dl>`, footer: false }); } catch (e) { OD.toast(e.message, 'err'); } };
     if (name.endsWith('.itcbak')) { const m = OD.modal({ title: 'Passphrase', ok: 'Check', body: field('Passphrase (empty = the saved one)', 'pw', { type: 'password' }), onOk: () => run($('[name=pw]', m.el).value) }); } else run('');
   },
   'sv-cert-scan': async () => { await api('/certs/scan', { method: 'POST' }); OD.toast('Checking all devices in the background (see Jobs & tasks)', 'ok'); setTimeout(pane, 8000); },
@@ -130,6 +153,7 @@ Object.assign(OD.acts, {
   },
 });
 document.addEventListener('change', e => {
+  if (e.target.name === 'scope' && $('#bk-items')) { const full = e.target.value === 'full'; $$('#bk-items input').forEach(i => { i.disabled = full; if (full) i.checked = true; }); }
   if (e.target.id === 'tm-os') { TOS = e.target.value; TSEL.clear(); TJOB = null; terminal($('#sv-pane')); }
   else if (e.target.dataset && e.target.dataset.tm) { const id = +e.target.dataset.tm; e.target.checked ? TSEL.add(id) : TSEL.delete(id); count(); }
 });

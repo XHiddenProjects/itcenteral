@@ -3,6 +3,29 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.15] - 2026-12-09
+
+### Added
+
+- **Full-server or custom backups, like Windows Server Backup.** Choose **Full server** (database, settings, encryption keys, HTTPS certificate and key, plugins, uploaded installers, custom languages and logs) or **Custom** and tick only the items you want. Large servers are fine: the archive is written to disk and sealed in 4 MB pieces instead of being held in memory, and copied to SFTP as a file.
+- **Full server now means the whole operating system, on Windows, Linux and macOS.** Besides the ITCenteral data, a full backup captures the operating system of the machine ITCenteral runs on, like Windows Server Backup. *Windows:* a bare-metal-recovery image of every fixed volume plus system state through Windows Server Backup (`wbadmin`), written to another drive or a network share you choose; old versions are removed with `wbadmin delete backup`. *Linux:* a tar archive of every local filesystem (ownership, ACLs and extended attributes kept; `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, network mounts and the backup folders skipped). *macOS:* Time Machine when it is set up, otherwise an archive of the data volume. A `system-info` folder in the data backup records partitions, mounts, installed software, network and services needed to rebuild the machine. The *Entire operating system* item can also be ticked in a custom backup. The Server page tells you when the server lacks administrator/root rights or `wbadmin`. Whole-system backups run as background tasks.
+- **Local and remote are independent, chosen with a pill toggle** (*This server* · *SFTP server* · *Both*) that shows only the fields for the choice. Neither is required on its own. With only the SFTP server ticked nothing stays on this server. A list of what is on the SFTP server can be shown from the page.
+- **Backups on certain weekdays at a certain time.** Tick the days (Mon to Sun) and a start time (server time, default 02:00); without days, the backup still runs every N hours. Retention rules (newest N / older than N days) apply as before.
+- **Restore from the Server page.** *Restore...* lets you pick which items to bring back. The choice is staged and applied at the next start, before the database is opened; every file it replaces is moved to a `restore-previous-<time>` folder in the data folder, never deleted. A staged restore can be cancelled. *Verify* now lists what a backup contains (full or custom) and checks every file.
+
+- **`scripts/itcbak.py`** opens a sealed `.itcbak` backup on any computer (Windows, Linux or macOS) without ITCenteral, for recovery from another machine.
+
+### Changed
+
+- **Network discovery finds far more.** Hosts were being probed 128 at a time with 18 connections each, which made switches, firewalls and Windows drop the probes, so open ports and operating systems went missing. Discovery now probes fewer hosts at once, makes a slower second pass over every address that stayed silent, scans more ports (Kerberos, LDAP, SQL Server, MySQL, PostgreSQL, VNC, NFS and others), and for computers that hide every TCP port it uses the ping reply TTL, the NetBIOS name and MAC address (also queried over UDP 137) and the MAC maker (Dell, HP, Lenovo, Apple, VMware and others) to name the computer and tell Windows, Linux and Apple devices apart. A quiet re-scan no longer erases ports found earlier, and managed devices keep their known name and operating system. The vendor is shown under the MAC address.
+- A backup that includes the encryption keys or the HTTPS private key (always the case for Full server) must be sealed with a passphrase. Policies saved by 0.0.14 with "include keys" are converted automatically; 0.0.14 backup files can still be verified and restored.
+- GitHub Actions workflows use the latest action versions (see 0.0.14 notes).
+
+### Fixed
+
+- CodeQL: path built from a request in the backup download/verify/delete routes, and exception text shown in the backup and certificate responses.
+- A test that depended on the clock resolution of the machine running it.
+
 ## [0.0.14] - 2026-12-09
 
 ### Added
@@ -321,6 +344,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.15]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.15
 [0.0.14]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.14
 [0.0.13]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.13
 [0.0.12]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.12

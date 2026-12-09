@@ -35,6 +35,10 @@ HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-:]{0,253}[A-Za-z0-9])?$")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        serverops.apply_pending_restore()  # a restore chosen on the Server page replaces files before the database is opened
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not apply the staged restore")
     db.init()
     kb_seed.seed_once()
     workflows.init()

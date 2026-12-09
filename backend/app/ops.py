@@ -204,13 +204,26 @@ def store_assets(found: list[dict]) -> list[dict]:
     """Upsert discovered hosts. Returns the ones that were never seen before."""
     now = time.time()
     new = []
+    fam_label = {"windows": "Windows", "linux": "Linux/Unix", "macos": "macOS"}
     for h in found:
         vals = dict(hostname=names.short_name(h.get("hostname", "")), mac=h.get("mac", ""), os_guess=h.get("os_guess", ""),
-                    ports=json.dumps(h.get("ports", [])), last_seen=now)
-        ex = db.one("SELECT id,mac FROM net_assets WHERE address=?", (h["address"],))
+                    ports=json.dumps(h.get("ports", [])), vendor=h.get("vendor", ""), last_seen=now)
+        ex = db.one("SELECT id,mac,ports,hostname,vendor,os_guess FROM net_assets WHERE address=?", (h["address"],))
+        dev = db.one("SELECT name, os_family FROM devices WHERE address=?", (h["address"],))
+        if dev and vals["os_guess"] in ("", "Unknown") and dev["os_family"] in fam_label:  # a managed device is not a mystery
+            vals["os_guess"] = fam_label[dev["os_family"]]
+        if dev and not vals["hostname"]:
+            vals["hostname"] = names.short_name(dev["name"])
         if ex:
             if not vals["mac"]:
                 vals["mac"] = ex["mac"] or ""
+            if not h.get("ports") and json.loads(ex["ports"] or "[]"):
+                vals["ports"] = ex["ports"]  # a quiet scan must not erase what an earlier one found
+            for k in ("hostname", "vendor"):
+                if not vals[k]:
+                    vals[k] = ex[k] or ""
+            if vals["os_guess"] in ("", "Unknown") and ex["os_guess"]:
+                vals["os_guess"] = ex["os_guess"]
             db.update("net_assets", ex["id"], **vals)
         else:
             db.insert("net_assets", address=h["address"], first_seen=now, **vals)

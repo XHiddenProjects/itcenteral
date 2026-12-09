@@ -186,6 +186,10 @@ Settings, **Live discovery**: choose the network ranges (for example `192.168.1.
 
 Hosts are shown by their computer name only (no domain suffix).
 
+### Why a host shows no open ports
+
+Many computers (Windows with its firewall on, for example) silently drop every connection except the ones they need. ITCenteral scans a modest number of addresses at a time, then makes a slower second pass over the quiet ones. If a host still shows no ports it is firewalled: its operating system is then guessed from the ping reply, its NetBIOS name and the maker of its network card (shown under the MAC address). Running the enrolment command on it opens WinRM (5985/5986), after which it appears with ports and as a managed device. Only computers on the same network segment as the server show a MAC address; across a router, use a server or relay inside that network.
+
 ## Self-enrolment
 
 ![Enrolment](/kb/enrolment.png)
@@ -345,7 +349,7 @@ Press **Generate self-signed certificate**. The form is filled in with this comp
 
 ## Backups
 
-**Server, Backups** can back up for you: every N hours or at a time of day, to a local folder (a mounted share works) and optionally to an **SFTP server**, with a retention policy that deletes backups beyond the newest N or older than N days. Seal backups with a passphrase; a backup that includes the key files **must** be sealed. **Verify** opens a backup the way a restore would. To restore, stop ITCenteral, put the database (and keys) from the backup into the data folder and start it again.
+**Server, Backups** can back up for you: every N hours or at a time of day, to a local folder (a mounted share works) and optionally to an **SFTP server**, with a retention policy that deletes backups beyond the newest N or older than N days. Seal backups with a passphrase; a backup that includes the key files **must** be sealed. **Verify** opens a backup the way a restore would. Use **Restore...** to bring items back (applied at the next start).
 
 By hand: back up the **data folder** (database, `vault.key`, `jwt.key`, uploads, plugins). `vault.key` encrypts saved passwords and tokens: **a database restored without its `vault.key` cannot decrypt them**, and you will have to re-enter credentials."""),
 
@@ -357,7 +361,24 @@ Open **Server** in the sidebar (administrators).
 Shows version, how long ITCenteral has been running, database size, free disk and the biggest tables, with buttons to **check** the database, **compact** it and **delete old records**. The uptime table lists the server, every device and every monitor with percent up over 7, 30 or 90 days and recent changes. Time while ITCenteral itself was stopped counts as server downtime.
 
 ## Backups
-Schedule, retention, local and SFTP destinations, passphrase sealing, verification and download. Old backups expire by count (*keep the newest N*) and by age (*older than N days*); a backup is kept if either rule keeps it. A failed scheduled backup raises the `backup.failed` event, which webhooks, workflows and the *Alerts to helpdesk tickets* plugin can use.
+Works like Windows Server Backup:
+
+- **What:** *Full server* or *Custom*. Full server is the whole machine, like Windows Server Backup: the **operating system** (Windows: a Windows Server Backup image of all volumes plus system state, written to the drive or share you set as image target, needs `wbadmin`; Linux: an archive of every local disk, needs root; macOS: Time Machine or an archive of the data volume), plus ITCenteral's database, settings, encryption keys, HTTPS certificate and key, plugins, installers, languages and logs. In *Custom* you tick only the items you want, including *Entire operating system*. ITCenteral must run as administrator/root to capture the operating system; the page tells you if it does not. Whole-system backups can take hours and run as background tasks (see Jobs & tasks).
+- **When:** tick the **days of the week** and a start time (server time, default 02:00), or leave the days empty to back up every N hours.
+- **Where:** this server (a local folder; a mounted network share works), an **SFTP server**, or both. Each is optional; at least one must be chosen. With only SFTP ticked nothing stays on the server.
+- **How long:** old backups expire by count (*keep the newest N*) and by age (*older than N days*); a backup is kept if either rule keeps it.
+- **Protection:** a backup that holds the keys or the HTTPS key must be sealed with a passphrase (always the case for Full server). Keep the passphrase safe: a sealed backup cannot be opened without it.
+- **Verify** checks every file of a backup and shows what it contains. **Restore...** brings back the items you choose; it is applied the next time ITCenteral starts (restart it from Settings, Server) and every replaced file is kept in a `restore-previous-...` folder in the data folder.
+
+### Recovering from another computer
+
+Copy the backup files off the server (download them, or fetch them from the SFTP server or share). Sealed files end in `.itcbak`: open them anywhere with `python scripts/itcbak.py <file>` (needs Python and `pip install cryptography`) and your passphrase.
+
+- **Windows image (`WindowsImageBackup` folder from Windows Server Backup):** restore it from the Windows Recovery Environment or with `wbadmin start sysrecovery` on the same or similar hardware; the `.vhdx` files inside can be mounted on any Windows PC (Disk Management, Action, Attach VHD) to copy files out. On Linux or macOS they can be read with `qemu-nbd` or `guestmount` (libguestfs) or converted with `qemu-img`.
+- **Linux/macOS archive (`...-os.tar.gz`):** any Windows 10/11, Linux or macOS computer can unpack it (`tar -xpf file.tar.gz`, or 7-Zip), but Linux file ownership and permissions only survive on Linux. To rebuild a machine, boot a live Linux system, create the partitions listed in `system-info/`, mount them and run `tar -xpf` as root, then reinstall the boot loader.
+- **Data backup (`.zip`):** a normal zip; the database inside is a standard SQLite file.
+
+A failed scheduled backup raises the `backup.failed` event, which webhooks, workflows and the *Alerts to helpdesk tickets* plugin can use.
 
 ## Certificates
 See *Connecting a Windows computer*. Linux and macOS devices are checked too (their Let's Encrypt certificates), and **Renew** runs `certbot renew` there.

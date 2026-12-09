@@ -16,7 +16,22 @@ from . import names
 from .config import ALLOW_PUBLIC_SCAN
 from .errors import PublicError, UserError
 
-PROBE_PORTS = [22, 80, 135, 139, 443, 445, 548, 3389, 5985, 5986, 8080, 21, 23, 53, 631, 7680, 9100, 62078]
+PROBE_PORTS = [22, 80, 135, 139, 443, 445, 548, 3389, 5985, 5986, 8080, 21, 23, 53, 631, 7680, 9100, 62078,
+               88, 111, 389, 1433, 2049, 3306, 5000, 5432, 5900, 8000, 8443]
+# first three bytes of a MAC address -> maker; enough to tell most office hardware apart when every TCP port is firewalled
+OUI = {
+    "2c:ea:7f": "Dell", "f8:bc:12": "Dell", "b0:83:fe": "Dell", "14:18:77": "Dell", "d4:be:d9": "Dell", "18:03:73": "Dell", "98:90:96": "Dell",
+    "3c:52:82": "HP", "94:57:a5": "HP", "fc:3f:db": "HP", "a0:d3:c1": "HP", "d8:9d:67": "HP", "00:1b:78": "HP",
+    "54:ee:75": "Lenovo", "8c:16:45": "Lenovo", "98:fa:9b": "Lenovo", "e8:6a:64": "Lenovo", "28:d2:44": "Lenovo",
+    "3c:22:fb": "Apple", "f0:18:98": "Apple", "a4:83:e7": "Apple", "ac:de:48": "Apple", "88:66:5a": "Apple", "dc:a9:04": "Apple",
+    "b8:27:eb": "Raspberry Pi", "dc:a6:32": "Raspberry Pi", "e4:5f:01": "Raspberry Pi", "d8:3a:dd": "Raspberry Pi",
+    "00:50:56": "VMware", "00:0c:29": "VMware", "00:05:69": "VMware", "00:15:5d": "Microsoft Hyper-V", "52:54:00": "QEMU/KVM",
+    "08:00:27": "VirtualBox", "00:1c:42": "Parallels", "00:03:ff": "Microsoft", "7c:1e:52": "Microsoft",
+    "00:1a:a0": "Dell", "00:14:22": "Dell", "00:25:90": "Supermicro", "ac:1f:6b": "Supermicro",
+    "f4:f2:6d": "TP-Link", "50:c7:bf": "TP-Link", "18:e8:29": "Ubiquiti", "24:5a:4c": "Ubiquiti", "fc:ec:da": "Ubiquiti",
+    "00:1b:21": "Intel", "3c:97:0e": "Intel", "a4:4c:c8": "Intel", "00:1e:67": "Intel",
+    "00:00:0c": "Cisco", "00:1b:54": "Cisco", "f8:72:ea": "Cisco", "00:e0:4c": "Realtek", "52:55:0a": "Realtek",
+}
 MAX_HOSTS = 4096
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-]{0,253}[A-Za-z0-9])?$")
 
@@ -112,20 +127,78 @@ def neighbors() -> dict[str, str]:
     return out
 
 
-def guess_os(ports: list[int]) -> str:
+def vendor_of(mac: str) -> str:
+    return OUI.get((mac or "").lower()[:8], "")
+
+
+def guess_os(ports: list[int], ttl: int = 0, vendor: str = "", netbios: bool = False) -> str:
     s = set(ports)
-    if s & {135, 3389, 5985, 5986} or (445 in s and 22 not in s):
+    if s & {135, 3389, 5985, 5986} or (445 in s and 22 not in s) or netbios:
         return "Windows"
-    if 548 in s:
-        return "macOS"
+    if 548 in s or 62078 in s:
+        return "macOS" if 548 in s else "Apple device"
     if 22 in s:
         return "Linux/Unix"
-    return "Unknown" if not s else "Network device"
+    if s:
+        return "Network device"
+    # nothing answered on TCP: use what a ping reply and the MAC maker say (the firewall dropped the probes, the computer is still there)
+    if vendor == "Apple":
+        return "Apple device"
+    if 100 < ttl <= 128:
+        return "Windows"
+    if 0 < ttl <= 64:
+        return "Linux/Unix"
+    if ttl > 128:
+        return "Network device"
+    return "Unknown"
 
 
-def discover(cidr: str, timeout: float = 0.8, workers: int = 128, progress=None) -> list[dict]:
-    """Find hosts in a range. A host counts when it has an open TCP port, answers a ping, or is in this computer's ARP table after
-    the sweep (devices behind a firewall that drops every probe still answer ARP on the same network segment)."""
+def ping_ttl(ip: str, timeout: float = 1.0) -> int:
+    """TTL of the ping reply (128 = Windows, 64 = Linux/macOS, 255 = network gear); 0 when the host does not answer ping."""
+    try:
+        sysn = platform.system()
+        cmd = (["ping", "-n", "1", "-w", str(int(timeout * 1000)), ip] if sysn == "Windows" else
+               ["ping", "-c", "1", "-W", str(max(1, int(round(timeout)))), ip] if sysn != "Darwin" else ["ping", "-c", "1", "-W", str(int(timeout * 1000)), ip])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 3)
+        m = re.search(r"ttl[=:]\s*(\d+)", r.stdout, re.I)
+        return int(m[1]) if m else 0
+    except (OSError, subprocess.SubprocessError):
+        return 0
+
+
+_NBSTAT = (b"\x13\x37\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x20CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\x00\x00\x21\x00\x01")
+
+
+def netbios(ip: str, timeout: float = 1.0) -> tuple[str, str]:
+    """(computer name, MAC) from a NetBIOS node-status query on UDP 137. Many Windows computers answer even when every TCP port is
+    filtered; ("", "") when it does not."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.settimeout(timeout)
+            sk.sendto(_NBSTAT, (ip, 137))
+            d = sk.recvfrom(1024)[0]
+        n = d[56]
+        name = ""
+        for i in range(n):
+            e = d[57 + i * 18:57 + (i + 1) * 18]
+            if len(e) == 18 and e[15] == 0 and not (e[16] & 0x80):
+                name = e[:15].decode("ascii", "ignore").strip()
+                break
+        mac = d[57 + n * 18:57 + n * 18 + 6]
+        mac = ":".join(f"{b:02x}" for b in mac) if len(mac) == 6 and any(mac) else ""
+        return name, mac
+    except (OSError, IndexError):
+        return "", ""
+
+
+def discover(cidr: str, timeout: float = 1.2, workers: int = 48, progress=None) -> list[dict]:
+    """Find hosts in a range and learn as much as possible about each one.
+
+    1. Quick sweep: every address is probed on all ports at once. A modest number of addresses at a time (a flood of simultaneous
+       connection attempts makes switches, firewalls and Windows itself drop probes, which is what hid open ports before).
+    2. Slow second pass for every address that stayed silent, with a longer timeout and few probes at a time.
+    3. ARP table and ping for hosts that drop every TCP probe; the ping reply TTL, the NetBIOS name and the MAC maker are then used
+       to tell what the computer is."""
     hosts = parse_scope(cidr)
     results: dict[str, dict] = {}
     silent: list[str] = []
@@ -136,37 +209,56 @@ def discover(cidr: str, timeout: float = 0.8, workers: int = 128, progress=None)
         except OSError:
             return ""
 
-    def probe(ip):
-        ports = _open_ports(ip, PROBE_PORTS, timeout)
-        if not ports:
-            ports = _open_ports(ip, PROBE_PORTS[:9], timeout * 2)  # one slower retry for busy or Wi-Fi hosts
-        if not ports:
-            return ip, None
-        return ip, {"address": ip, "hostname": name_of(ip), "ports": ports, "os_guess": guess_os(ports)}
+    def probe(ip, t=timeout):
+        ports = _open_ports(ip, PROBE_PORTS, t)
+        return ip, ports
 
+    done = 0
     with cf.ThreadPoolExecutor(max_workers=workers) as ex:
-        for n, (ip, r) in enumerate(ex.map(probe, hosts), 1):
-            if r:
-                results[ip] = r
+        for ip, ports in ex.map(probe, hosts):
+            done += 1
+            if ports:
+                results[ip] = {"address": ip, "ports": ports}
             else:
                 silent.append(ip)
-            if progress and n % 256 == 0:
-                progress(f"Scanned {n}/{len(hosts)} addresses, {len(results)} live")
+            if progress and done % 128 == 0:
+                progress(f"Scanned {done}/{len(hosts)} addresses, {len(results)} with open ports")
+    # second, patient pass: hosts that were busy, asleep-waking, on Wi-Fi or behind a rate-limiting firewall
+    if silent and len(silent) <= 2048:
+        if progress:
+            progress(f"Re-checking {len(silent)} quiet addresses more slowly")
+        again = []
+        with cf.ThreadPoolExecutor(max_workers=12) as ex:
+            for ip, ports in ex.map(lambda i: probe(i, 3.0), silent):
+                if ports:
+                    results[ip] = {"address": ip, "ports": ports}
+                else:
+                    again.append(ip)
+        silent = again
     macs = neighbors()
     macs.update(names.local_ip_macs())  # a host is never in its own ARP table
-    inscope = set(silent)
     for ip in [i for i in silent if i in macs]:        # answered ARP but no TCP port: firewalled computer
-        results[ip] = {"address": ip, "hostname": name_of(ip), "ports": [], "os_guess": "Unknown", "via": "arp"}
-        inscope.discard(ip)
-    if inscope and len(inscope) <= 1024:               # last resort for routed ranges (no ARP): ICMP
-        with cf.ThreadPoolExecutor(max_workers=min(64, workers)) as ex:
-            for ip, up in zip(sorted(inscope), ex.map(lambda i: ping(i, 1.0), sorted(inscope))):
+        results[ip] = {"address": ip, "ports": [], "via": "arp"}
+        silent.remove(ip)
+    if silent and len(silent) <= 1024:                 # last resort for routed ranges (no ARP): ICMP
+        with cf.ThreadPoolExecutor(max_workers=min(32, workers)) as ex:
+            for ip, up in zip(list(silent), ex.map(lambda i: ping(i, 1.0), list(silent))):
                 if up:
-                    results[ip] = {"address": ip, "hostname": name_of(ip), "ports": [], "os_guess": "Unknown", "via": "ping"}
-    out = sorted(results.values(), key=lambda r: tuple(int(x) for x in r["address"].split(".")))
-    for r in out:
-        r["mac"] = macs.get(r["address"], "")
-    return out
+                    results[ip] = {"address": ip, "ports": [], "via": "ping"}
+
+    def enrich(ip):
+        r = results[ip]
+        nb_name, nb_mac = netbios(ip)
+        ttl = ping_ttl(ip) if not r["ports"] or not (set(r["ports"]) & {22, 135, 445, 548, 3389, 5985, 5986}) else 0
+        mac = macs.get(ip) or nb_mac
+        vendor = vendor_of(mac)
+        r.update(hostname=name_of(ip) or names.short_name(nb_name), mac=mac or "", vendor=vendor, ttl=ttl,
+                 os_guess=guess_os(r["ports"], ttl, vendor, bool(nb_name)))
+    if progress:
+        progress(f"Identifying {len(results)} hosts")
+    with cf.ThreadPoolExecutor(max_workers=min(24, workers)) as ex:
+        list(ex.map(enrich, list(results)))
+    return sorted(results.values(), key=lambda r: tuple(int(x) for x in r["address"].split(".")))
 
 
 # --------------------------------------------------------------------------- SNMP v1/v2c (minimal BER)

@@ -102,7 +102,7 @@ def tick(force: bool = False) -> None:
         scanned: list[str] = []
         for r in ranges:
             try:
-                found_all += network.discover(r, timeout=0.8)
+                found_all += network.discover(r)
                 scanned.append(r)
             except Exception as e:  # noqa: BLE001 - one bad range must not stop the others
                 logger.warning("live discovery of %s failed: %r", r, e)
