@@ -88,6 +88,7 @@ OD.api = async (path, { method = 'GET', body, headers: extra } = {}) => {
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json().catch(() => null) : await r.text().catch(() => '');
   if (r.status === 401 && token && !path.startsWith('/auth/login')) { OD.setToken(null); OD.onLogout && OD.onLogout(); throw new Error('Session expired — please sign in again'); }
+  if ([502, 503, 504].includes(r.status) && !ct.includes('json')) throw Object.assign(new Error('The server did not answer in time (HTTP ' + r.status + '). If ITCenteral runs behind a reverse proxy, raise its timeout (proxy_read_timeout 600s for nginx) for long jobs such as scripts and updates.'), { status: r.status });
   if (!r.ok) { const { msg, fields } = parseErr(data, r.status); const e = new Error(msg); e.status = r.status; e.fields = fields; throw e; }
   return data;
 };
@@ -140,7 +141,10 @@ OD.guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { OD
 
 OD.modal = ({ title, body, wide, ok = 'Save', cancel = 'Cancel', onOk, footer = true, danger = false, validate = true }) => {
   const host = $('#modal-host');
+  const last = host.lastElementChild;   // the same dialog asked for twice within a moment (double click, a repeated listener): show the one that is open
+  if (last && last._sig === title + '|' + body.length && Date.now() - last._t < 1500) return last._handle;
   const ov = document.createElement('div');
+  ov._sig = title + '|' + body.length; ov._t = Date.now();
   ov.className = 'overlay';
   const tid = 'mt' + Math.random().toString(36).slice(2, 7);
   ov.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="${tid}"><div class="hd"><h2 id="${tid}">${esc(title)}</h2><button class="btn ghost sm" data-close aria-label="Close">${OD.icon('x')}</button></div>
@@ -169,7 +173,7 @@ OD.modal = ({ title, body, wide, ok = 'Save', cancel = 'Cancel', onOk, footer = 
   });
   host.appendChild(ov);
   const first = $('input:not([type=hidden]),select,textarea', ov) || $('[data-ok]', ov); if (first) first.focus();
-  return { el: ov, close };
+  return (ov._handle = { el: ov, close });
 };
 OD.confirm = (msg, onYes, { ok = 'Confirm', danger = true, title = 'Please confirm' } = {}) =>
   OD.modal({ title, body: `<p class="pre-wrap">${esc(msg)}</p>`, ok, danger, validate: false, onOk: async () => { await onYes(); } });
@@ -452,7 +456,7 @@ OD.themeFamilies = () => { const seen = new Map(); OD.themes.forEach(x => { if (
 
 /* ---------- plugin API (window.ITC) ---------- */
 window.ITC = Object.freeze({
-  version: 1, t: s => OD.t(s), lang: () => (OD.i18n && OD.i18n.code) || 'en',
+  version: 1, highlight: el => (OD.md ? OD.md.highlight(el) : Promise.resolve()), save: (name, text) => OD.saveBlob(new Blob([text], { type: 'text/plain' }), name), t: s => OD.t(s), lang: () => (OD.i18n && OD.i18n.code) || 'en',
   hooks: OD.hooks, api: (p, o) => OD.api(p, o), base: () => OD.base(), toast: OD.toast, esc, icon: OD.icon, addIcon: OD.addIcon,
   modal: OD.modal, confirm: OD.confirm, field: OD.field, table: OD.table, card: OD.card, badge: OD.badge, can: OD.can,
   me: () => ({ username: OD.me?.username, role: OD.me?.role }),

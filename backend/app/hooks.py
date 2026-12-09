@@ -40,6 +40,8 @@ EVENTS = {
     "docs.saved": "A documentation page was saved",
     "docs.published": "A documentation space was published to a public address",
     "docs.unpublished": "A documentation space was taken offline",
+    "cert.expiring": "A device has a certificate that expires soon (or already expired)",
+    "backup.failed": "A scheduled server backup failed",
     "gps.location": "A device reported or was given a new location (GPS plugin)",
     "gps.stolen": "A device was marked stolen (GPS plugin)",
     "gps.recovered": "A device was marked recovered (GPS plugin)",

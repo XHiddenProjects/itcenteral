@@ -253,6 +253,8 @@ def _monitor_tick() -> None:
 
         def one(m):
             status, lat, detail = network.check_monitor(m["kind"], m["target"], m["port"])
+            from . import serverops
+            serverops.record_monitor(m, status)
             db.update("monitors", m["id"], status=status, latency_ms=lat, last_check=now, detail=detail,
                       last_change=now if status != m["status"] else m["last_change"])
         with ThreadPoolExecutor(max_workers=16) as ex:
@@ -282,6 +284,8 @@ def start_scheduler() -> None:
                 _pool.submit(live.tick)
                 from . import workflows
                 _pool.submit(workflows.tick)
+                from . import serverops
+                _pool.submit(serverops.tick)
                 snapshot_metrics()
             except Exception:  # noqa: BLE001 - scheduler must never die
                 logger.exception("scheduler iteration failed")

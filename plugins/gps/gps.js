@@ -67,8 +67,10 @@
   function popup() {
     const d = state.devs.find(x => x.id === state.sel); if (!state.pop || !d || !d.fix) return '';
     const { w, h } = box(), { x, y } = toPx(d.fix.lat, d.fix.lon); if (x < -40 || y < -40 || x > w + 40 || y > h + 40) return '';
-    const left = x > w - 290, top = y > h - 250, f = d.fix;
-    return `<div class="gps-pop" style="left:${Math.round(left ? x - 280 : x + 16)}px;top:${Math.round(top ? y - 230 : y - 20)}px" role="dialog" aria-label="${esc(d.name)} details">
+    const f = d.fix, pw = Math.min(264, w - 16), ph = 205;   // keep the card fully inside the map, whichever side the pin is on
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+    const left = clamp(x + 16 + pw > w - 8 ? x - pw - 16 : x + 16, 8, w - pw - 8), top = clamp(y - 20, 8, h - ph - 8);
+    return `<div class="gps-pop" style="left:${Math.round(left)}px;top:${Math.round(top)}px;width:${pw}px" role="dialog" aria-label="${esc(d.name)} details">
       <button type="button" class="gps-x" data-g="closepop" aria-label="Close">×</button>
       <b>${esc(d.name)}</b> ${d.stolen ? '<span class="badge critical">Stolen</span>' : fresh(d) ? '<span class="badge ok">Live</span>' : '<span class="badge gray">Idle</span>'}
       ${f.place ? `<div class="gps-place">${esc(f.place)}</div>` : ''}
@@ -88,6 +90,7 @@
     return `<h3 style="margin:0 0 6px">${esc(d.name)} ${d.stolen ? '<span class="badge critical">Stolen</span>' : ''}</h3>
       <p class="muted" style="margin:0 0 8px">${esc(d.address)} · ${esc(d.os_family)}</p>
       ${f ? `<dl class="gps-kv"><dt>Place</dt><dd>${f.place ? esc(f.place) : 'unknown'}</dd><dt>Position</dt><dd>${coord(f)}</dd><dt>Accuracy</dt><dd>${f.acc ? '±' + Math.round(f.acc) + ' m' : 'unknown'}</dd><dt>Source</dt><dd>${esc(f.source)}</dd><dt>Last fix</dt><dd>${ago(f.ts)}</dd><dt>Last check-in</dt><dd>${ago(lastCheck(d))}</dd></dl>` : '<p class="muted">No location yet.</p>'}
+      ${d.why && (!f || (d.last_seen || 0) > (f.ts || 0)) ? `<p class="gps-alert" style="background:var(--med-bg);color:var(--med)" role="status">Checked in but no position: ${esc(d.why)}</p>` : ''}
       ${d.stolen ? `<p class="gps-alert" role="status">Marked stolen ${ago(d.stolen_at)}. The device locks itself each time it reports.${d.message ? ' Message: ' + esc(d.message) : ''}</p>` : ''}
       <div class="gps-actions">
         <button class="btn sm" data-g="setup">Connect / install reporter</button>
@@ -99,10 +102,12 @@
 
   function draw() {
     const el = state.el; if (!el || !el.isConnected) return;
+    const side = el.querySelector('[data-side]'), list = el.querySelector('[data-list]');
+    if (!side || !list) { state.el = null; return; }      // the page was replaced by another one: nothing to draw into
     drawMap();
-    el.querySelector('[data-side]').innerHTML = panel();
+    side.innerHTML = panel();
     const rows = state.devs.map(d => `<tr data-row="${d.id}" class="${d.id === state.sel ? 'sel' : ''}" tabindex="0"><td>${esc(d.name)}${d.fix && d.fix.place ? `<div class="muted" style="font-size:.78rem">${esc(d.fix.place)}</div>` : ''}</td><td>${d.stolen ? '<span class="badge critical">Stolen</span>' : d.fix ? (fresh(d) ? '<span class="badge ok">Live</span>' : '<span class="badge gray">Idle</span>') : '<span class="badge gray">No fix</span>'}</td><td class="muted">${lastCheck(d) ? ago(lastCheck(d)) : '—'}</td></tr>`).join('');
-    el.querySelector('[data-list]').innerHTML = rows ? `<table class="tbl"><thead><tr><th>Device</th><th>State</th><th>Last check-in</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted" style="padding:var(--pad)">No devices yet.</p>';
+    list.innerHTML = rows ? `<table class="tbl"><thead><tr><th>Device</th><th>State</th><th>Last check-in</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted" style="padding:var(--pad)">No devices yet.</p>';
   }
 
   async function load() {
@@ -145,7 +150,7 @@
     loadTrail();
   }
 
-    const codeBox = t => `<div class="cb"><button type="button" class="cb-copy" data-copy-code aria-label="Copy to clipboard">Copy</button><pre><code>${esc(t)}</code></pre></div>`;
+    const codeBox = (t, lang) => `<pre><code class="language-${lang || 'none'}">${esc(t)}</code></pre>`;
   async function setup(d) {
     const mobile = d.os_family === 'android' || d.os_family === 'ios';
     let urls = [];
@@ -164,16 +169,25 @@
         const r = await ITC.api(`/x/gps/devices/${d.id}/reporter`, { method: 'POST', body: { server, push } });
         const out = ov.querySelector('[data-out]');
         const win = d.os_family === 'windows';
-        out.innerHTML = `<hr><p><strong>Token</strong> (shown once; creating a new one replaces it)</p>${codeBox(r.token)}
+        out.innerHTML = `<hr><p><strong>Token</strong> (shown once; creating a new one replaces it)</p>${codeBox(r.token, 'none')}
           ${mobile ? `<p><strong>Tracking page</strong> — open it on the phone and allow location access. Keep it open for live updates.</p>${codeBox(r.tracking_page)}
             <p class="muted">The token sits after the “#”, so it is not sent to a web server in the address. Location needs HTTPS (or localhost).</p>`
           : `${r.pushed ? `<p class="gps-ok" role="status">Installed on the device. ${esc(r.output)}</p>` : r.output ? `<p class="gps-alert" role="status">${esc(r.output)}</p>` : ''}
-            <p><strong>${win ? 'Run in an elevated PowerShell on the device' : 'Run on the device'}</strong></p>${codeBox(r.command)}
+            <p><strong>${win ? 'Run in an elevated PowerShell on the device' : 'Run on the device'}</strong></p>${codeBox(r.command, win ? 'powershell' : 'bash')}<p><button type="button" class="btn sm" data-dl>Download installer file</button> <span class="muted">Run the file instead of pasting the command${win ? ' (right-click, Run with PowerShell; it asks for administrator rights)' : ' (sh file)'}.</span></p>
             <p class="muted">The code in this command works once and expires in ${r.code_minutes} minutes. It downloads the installer from your server, stops and removes any earlier copy of the reporter (so only one ever runs), then sets up the reporter and the location service. To remove it later use <b>Remove reporter</b>, or run:</p>${codeBox(r.remove_command)}`}
           <p><strong>Report from your own script or MDM</strong></p>
           ${codeBox(win ? `Invoke-RestMethod -Method Post -Uri '${server}/api/pub/gps/report' -Headers @{ 'X-Device-Token' = '${r.token}' } -ContentType 'application/json' -Body '{"lat":51.5072,"lon":-0.1276}'`
-            : `curl -fsS -X POST '${server}/api/pub/gps/report' -H 'X-Device-Token: ${r.token}' -H 'Content-Type: application/json' -d '{"lat":51.5072,"lon":-0.1276}'`)}
+            : `curl -fsS -X POST '${server}/api/pub/gps/report' -H 'X-Device-Token: ${r.token}' -H 'Content-Type: application/json' -d '{"lat":51.5072,"lon":-0.1276}'`, win ? 'powershell' : 'bash')}
           <p class="muted">Replace the example numbers with the real latitude and longitude. The reply includes <code>"lock": true</code> when the device is marked stolen. Leave out lat/lon to just check in.</p>`;
+        const dl = out.querySelector('[data-dl]');
+        if (dl) dl.addEventListener('click', async () => {
+          try {
+            const rr = await fetch('/api/pub/gps/install?os=' + encodeURIComponent(d.os_family) + '&server=' + encodeURIComponent(server), { headers: { 'X-Device-Token': r.token } });
+            if (!rr.ok) throw new Error('The installer could not be downloaded (' + rr.status + ')');
+            ITC.save(win ? 'itcenteral-location-install.ps1' : 'itcenteral-location-install.sh', (win ? '\ufeff' : '') + (await rr.text()));
+          } catch (e) { ITC.toast(e.message, 'err'); }
+        });
+        ITC.highlight(out);
         await load();
         return false; // keep the dialog open to show the commands
       },
@@ -214,7 +228,8 @@
         <div class="gps-col"><section class="card"><div class="hd"><h2>Selected device</h2></div><div class="bd" data-side></div></section>
         <section class="card"><div class="hd"><h2>Devices</h2></div><div class="bd flush" data-list></div></section></div></div>`;
       const mapBox = el.querySelector('[data-map]');
-      el.addEventListener('click', async e => {
+      if (el._gpsClick) el.removeEventListener('click', el._gpsClick);   // render() can run again on the same element: never stack listeners (that opened several dialogs at once)
+      el.addEventListener('click', el._gpsClick = async e => {
         const pin = e.target.closest('[data-pin]'), row = e.target.closest('[data-row]'), b = e.target.closest('[data-g]');
         if (pin) return select(+pin.dataset.pin);
         if (row) return select(+row.dataset.row);
@@ -252,7 +267,8 @@
 
   // Live: the server publishes events; refresh whenever one arrives while the page is open.
   let t = null;
-  const refresh = () => { if (!state.el || !state.el.isConnected) return; clearTimeout(t); t = setTimeout(async () => { try { await load(); if (state.sel) await loadTrail(); } catch (e) { /* retried on next event */ } }, 400); };
+  const alive = () => !!(state.el && state.el.isConnected && state.el.querySelector('[data-side]'));
+  const refresh = () => { if (!alive()) return; clearTimeout(t); t = setTimeout(async () => { try { await load(); if (state.sel) await loadTrail(); } catch (e) { /* retried on next event */ } }, 400); };
   ['gps.location', 'gps.stolen', 'gps.recovered', 'device.online', 'device.offline'].forEach(ev => ITC.hooks.on(ev, refresh));
-  setInterval(() => { if (state.el && state.el.isConnected) draw(); }, 30000); // keep "x min ago" and the Live/Idle state honest
+  setInterval(() => { if (alive()) draw(); }, 30000); // keep "x min ago" and the Live/Idle state honest
 })();

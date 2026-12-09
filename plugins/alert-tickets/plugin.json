@@ -1,0 +1,8 @@
+{
+  "id": "alert-tickets",
+  "name": "Alerts to helpdesk tickets",
+  "version": "1.0.0",
+  "description": "Opens a helpdesk ticket when a certificate is about to expire, a server backup fails, a critical finding appears or a background task fails. Never opens a second ticket while one with the same title is still open. Runs only if an administrator allows Python plugins and enables it.",
+  "author": "ITCenteral",
+  "hooks": ["cert.expiring", "backup.failed", "finding.critical", "task.failed"]
+}

@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from pydantic import BaseModel, Field, field_validator
 
 from . import (workflows, roles, actions, ad, collectors, compliance, connectors, db, deploy, hooks, live, logsetup, mfa, mobile, names, network, ops,
-               plugins, routes_account, routes_admin, routes_docs, security, updater, vulns)
+               plugins, routes_account, routes_admin, routes_docs, routes_server, serverops, security, updater, vulns)
 from .config import APP_NAME, DATA_DIR, FRONTEND_DIR, HOST, PORT, TLS_CERT, TLS_KEY
 from .deps import dev_or_404, log, now
 from .errors import UserError, diagnose, public_message
@@ -38,6 +38,7 @@ async def lifespan(app: FastAPI):
     db.init()
     kb_seed.seed_once()
     workflows.init()
+    serverops.init()
     try:
         routes_docs.migrate_editors()
     except Exception:  # noqa: BLE001 - a failed tidy-up must never stop the server from starting
@@ -52,6 +53,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=APP_NAME, version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(routes_account.router)
 app.include_router(routes_admin.router)
+app.include_router(routes_server.router)
+app.include_router(routes_server.cert_router)
+app.include_router(routes_server.term)
 app.include_router(routes_docs.pub_router)  # anonymous, read-only: published documentation
 app.include_router(routes_admin.assets_router)  # /plugin-assets/... (no /api prefix)
 app.include_router(routes_docs.router)
@@ -81,7 +85,8 @@ async def value_error(_, e: ValueError):
 
 @app.exception_handler(connectors.ConnectError)
 async def connect_error(_, e):
-    return JSONResponse({"detail": public_message(e)}, status_code=502)
+    # 424 (the device, not this server, failed): a 502 here was easily mistaken for a broken reverse proxy
+    return JSONResponse({"detail": public_message(e)}, status_code=424)
 
 
 @app.exception_handler(ad.ADError)
@@ -602,8 +607,8 @@ def run_action(dev_id: int, action: str, body: ActionIn, request: Request, user:
     log(user, f"action:{action}", d["name"], json.dumps(body.params)[:300])
     r = actions.execute(d, action, {k: str(v) for k, v in body.params.items()})
     text = (r.out + (("\n" + r.err) if r.err else ""))[-20000:]
-    hint = actions.privilege_hint(d, text) if r.rc else ""
-    return {"rc": r.rc, "output": text + (f"\n\nPrivilege hint: {hint}" if hint else "")}
+    hint = (actions.privilege_hint(d, text) or actions.error_hint(text)) if r.rc else ""
+    return {"rc": r.rc, "output": text + (f"\n\nHint: {hint}" if hint else "")}
 
 
 class ScriptIn(BaseModel):
@@ -616,8 +621,8 @@ def run_script(dev_id: int, body: ScriptIn, user: dict = Depends(require("admin"
     log(user, "run_script", d["name"], body.script[:1500])
     r = actions.run_script(d, body.script)
     text = (r.out + (("\n" + r.err) if r.err else ""))[-20000:]
-    hint = actions.privilege_hint(d, text) if r.rc else ""
-    return {"rc": r.rc, "output": text + (f"\n\nPrivilege hint: {hint}" if hint else "")}
+    hint = (actions.privilege_hint(d, text) or actions.error_hint(text)) if r.rc else ""
+    return {"rc": r.rc, "output": text + (f"\n\nHint: {hint}" if hint else "")}
 
 
 class RemediateIn(BaseModel):
@@ -629,7 +634,11 @@ def remediate(dev_id: int, body: RemediateIn, user: dict = Depends(require("admi
     d = dev_or_404(dev_id)
     log(user, "remediate", d["name"], body.check_id)
     r = actions.remediate(d, body.check_id)
-    return {"rc": r.rc, "output": (r.out + r.err)[-4000:]}
+    text = (r.out + (("\n" + r.err) if r.err else ""))[-4000:]
+    hint = actions.privilege_hint(d, text) or actions.error_hint(text) if r.rc else ""
+    if r.rc and not text.strip():
+        text = f"The command exited with code {r.rc} and printed nothing."
+    return {"rc": r.rc, "output": text + (f"\n\nHint: {hint}" if hint else "")}
 
 
 # =========================================================================== dashboard / vulns / compliance

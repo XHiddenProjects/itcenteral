@@ -6,6 +6,7 @@ device lock itself the next time it reports and keeps its location trail coming;
 tries to lock the screen immediately. A lock is best-effort: it cannot stop someone who wipes or reinstalls the device.
 """
 import hashlib
+import re
 import importlib.util
 import math
 import secrets
@@ -100,13 +101,13 @@ def register(api):
     ):
         db.run(sql)
     for table, col, kind in (("gps_fix", "place", "TEXT DEFAULT ''"), ("gps_dev", "code_hash", "TEXT"), ("gps_dev", "code_exp", "REAL"),
-                             ("gps_dev", "code_blob", "BLOB")):  # added in 1.1.0
+                             ("gps_dev", "code_blob", "BLOB"), ("gps_dev", "why", "TEXT DEFAULT ''")):  # added in 1.1.0
         if col not in {r["name"] for r in db.q(f"PRAGMA table_info({table})")}:
             db.run(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
 
     def listing(ctx):
         rows = db.q("SELECT d.id, d.name, d.address, d.os_family, g.stolen, g.stolen_at, g.message, g.last_seen, "
-                    "(g.token_hash IS NOT NULL) AS has_token FROM devices d LEFT JOIN gps_dev g ON g.device_id=d.id ORDER BY d.name")
+                    "g.why, (g.token_hash IS NOT NULL) AS has_token FROM devices d LEFT JOIN gps_dev g ON g.device_id=d.id ORDER BY d.name")
         last = {r["device_id"]: r for r in db.q(
             "SELECT f.* FROM gps_fix f JOIN (SELECT device_id, MAX(id) m FROM gps_fix GROUP BY device_id) x ON f.id=x.m")}
         out = []
@@ -164,7 +165,9 @@ def register(api):
             _store(row["device_id"], _num(b["lat"], -90, 90, "Latitude"), _num(b["lon"], -180, 180, "Longitude"),
                    _num(acc, 0, 1e7, "Accuracy") if acc is not None else None, "device")
             saved = True
-        db.run("UPDATE gps_dev SET last_seen=? WHERE device_id=?", (time.time(), row["device_id"]))
+        # why there was no position this time ("Windows location service is off", "no Wi-Fi", ...): shown next to "no fix" in the UI
+        why = "" if saved else re.sub(r"[^\w .,:;()/'+-]", " ", str(b.get("why") or ""))[:160].strip()
+        db.run("UPDATE gps_dev SET last_seen=?, why=? WHERE device_id=?", (time.time(), why, row["device_id"]))
         stolen = bool(row["stolen"])
         return {"ok": True, "stolen": stolen, "lock": stolen, "message": row["message"] if stolen else "",
                 "interval": 15 if stolen else 60, "saved": saved}

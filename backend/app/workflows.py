@@ -52,8 +52,12 @@ def clean(body: dict, actor: dict) -> dict:
         raise UserError("Unknown trigger")
     minutes = int(body.get("schedule_minutes") or 0)
     event = str(body.get("event") or "")
-    if trigger == "schedule" and not (5 <= minutes <= 525600):
-        raise UserError("Run every 5 minutes to 1 year")
+    days = sorted({int(d) for d in (body.get("schedule_days") or []) if str(d).isdigit() and 0 <= int(d) <= 6})
+    at = str(body.get("schedule_time") or "").strip()
+    if at and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+        raise UserError("Time of day must look like 08:30")
+    if trigger == "schedule" and not at and not (5 <= minutes <= 525600):
+        raise UserError("Run every 5 minutes to 1 year, or choose a time of day")
     if trigger == "event" and (event not in hooks.EVENTS or event.startswith(NO_TRIGGER)):
         raise UserError("Choose an event")
     steps = body.get("steps") or []
@@ -61,7 +65,9 @@ def clean(body: dict, actor: dict) -> dict:
         raise UserError(f"A workflow needs 1 to {MAX_STEPS} steps")
     out = [_clean_step(s, actor, i + 1) for i, s in enumerate(steps)]
     return {"name": name, "description": str(body.get("description", ""))[:300], "trigger": trigger,
-            "schedule_minutes": minutes if trigger == "schedule" else 0, "event": event if trigger == "event" else "",
+            "schedule_minutes": minutes if trigger == "schedule" else 0,
+            "schedule_days": ",".join(map(str, days)) if trigger == "schedule" else "",
+            "schedule_time": at if trigger == "schedule" else "", "event": event if trigger == "event" else "",
             "enabled": int(bool(body.get("enabled", True))), "steps": json.dumps(out)}
 
 
@@ -351,11 +357,28 @@ def on_event(event: str, payload: dict) -> None:
             pass  # already running
 
 
+def schedule_due(w: dict, now: float) -> bool:
+    """Is a scheduled workflow due? Weekdays (Monday = 0) limit it to chosen days; a time of day makes it run once on each of them."""
+    lt = time.localtime(now)
+    days = [int(d) for d in (w.get("schedule_days") or "").split(",") if d != ""]
+    if days and lt.tm_wday not in days:
+        return False
+    at = w.get("schedule_time") or ""
+    last = w.get("last_run") or 0
+    if at:
+        hh, mm = int(at[:2]), int(at[3:])
+        if (lt.tm_hour, lt.tm_min) < (hh, mm):
+            return False
+        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        return last < midnight + hh * 3600 + mm * 60  # not yet run since today's start time
+    return now - last >= (w.get("schedule_minutes") or 60) * 60
+
+
 def tick() -> None:
     """Called by the scheduler every 30 seconds: scheduled starts, timers that ran out, approvals that timed out."""
     now = time.time()
     for w in db.q("SELECT * FROM workflows WHERE enabled=1 AND trigger='schedule'"):
-        if now - (w["last_run"] or 0) >= w["schedule_minutes"] * 60:
+        if schedule_due(w, now):
             try:
                 start(w["id"], "schedule", "schedule", {})
             except UserError:

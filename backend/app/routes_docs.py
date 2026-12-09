@@ -24,7 +24,9 @@ DEFAULT_SETTINGS = {
 def settings() -> dict:
     s = dict(DEFAULT_SETTINGS)
     s.update(db.get_setting("docs_settings", {}) or {})
-    s["editors"] = [e for e in s.get("editors", []) if e in EDITORS] or list(EDITORS)  # older installs listed blocks / diagram
+    stored = list(s.get("editors", []))
+    legacy = any(e not in EDITORS for e in stored)  # older installs listed blocks / diagram: they only ever had Markdown to carry over, so offer all three
+    s["editors"] = list(EDITORS) if legacy else ([e for e in stored if e in EDITORS] or list(EDITORS))
     if s.get("default_editor") not in s["editors"]:
         s["default_editor"] = s["editors"][0]
     return s

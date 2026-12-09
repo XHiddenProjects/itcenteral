@@ -5,7 +5,8 @@ const { esc, api, badge, fmt, table, card, btn, field, $, $$ } = OD;
 let META = null, DEVS = [], WF = null;  // WF: the workflow being edited { id, name, ..., steps }
 
 const STATUS = { running: 'info', waiting: 'medium', done: 'ok', failed: 'critical', rejected: 'high', cancelled: 'unknown' };
-const trig = w => w.trigger === 'schedule' ? `Every ${w.schedule_minutes >= 1440 && w.schedule_minutes % 1440 === 0 ? w.schedule_minutes / 1440 + ' d' : w.schedule_minutes >= 60 && w.schedule_minutes % 60 === 0 ? w.schedule_minutes / 60 + ' h' : w.schedule_minutes + ' min'}` : w.trigger === 'event' ? `When ${esc(w.event)}` : 'By hand';
+const DNAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const trig = w => w.trigger === 'schedule' ? (w.schedule_time ? `At ${esc(w.schedule_time)}` : `Every ${w.schedule_minutes >= 1440 && w.schedule_minutes % 1440 === 0 ? w.schedule_minutes / 1440 + ' d' : w.schedule_minutes >= 60 && w.schedule_minutes % 60 === 0 ? w.schedule_minutes / 60 + ' h' : w.schedule_minutes + ' min'}`) + (w.schedule_days ? ' on ' + w.schedule_days.split(',').map(d => DNAMES[+d]).join(', ') : '') : w.trigger === 'event' ? `When ${esc(w.event)}` : 'By hand';
 
 OD.routes.workflows = { title: 'Workflows', crumb: 'Automation', live: true,
   async render(el, args) { stopPoll(); if (args && args[0] === 'run' && args[1]) return paintRun(el, +args[1]); await paint(el); },
@@ -73,7 +74,8 @@ async function paintRun(el, rid, first = true) {
 }
 
 /* ---------- editor ---------- */
-const blank = () => ({ name: '', description: '', trigger: 'manual', schedule_minutes: 60, event: '', enabled: true, steps: [{ type: 'notify', message: '' }] });
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const blank = () => ({ name: '', description: '', trigger: 'manual', schedule_minutes: 60, schedule_days: [], schedule_time: '', event: '', enabled: true, steps: [{ type: 'notify', message: '' }] });
 const newStep = t => ({ action: { type: 'action', action: META.actions[0].id, params: {}, targets: { type: 'devices', ids: [] }, on_error: 'stop' }, scan: { type: 'scan', mode: 'inventory', targets: { type: 'devices', ids: [] }, on_error: 'stop' },
   ticket: { type: 'ticket', title: '', body: '', priority: 'normal', on_error: 'stop' }, notify: { type: 'notify', message: '' }, wait: { type: 'wait', minutes: 10 }, approval: { type: 'approval', message: 'Please approve', timeout_hours: 24, different_person: false } }[t]);
 const sel = (name, val, opts, extra = '') => `<select data-k="${name}" ${extra}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
@@ -103,15 +105,19 @@ function stepHtml(s, i, n) {
 function drawEditor(root) {
   const w = WF;
   root.innerHTML = `${lab('Name', inp('name', w.name, 'Patch Tuesday'))}${lab('Description', inp('description', w.description))}
-  <div class="row2">${lab('Starts', sel('trigger', w.trigger, Object.entries(META.triggers)))}${w.trigger === 'schedule' ? lab('Every (minutes)', inp('schedule_minutes', w.schedule_minutes, '', 'number', 'min="5"')) : w.trigger === 'event' ? lab('Event', sel('event', w.event || Object.keys(META.events)[0], Object.entries(META.events).map(([k, v]) => [k, `${k} — ${v}`]))) : '<div></div>'}</div>
+  <div class="row2">${lab('Starts', sel('trigger', w.trigger, Object.entries(META.triggers)))}${w.trigger === 'schedule' ? lab(w.schedule_time ? 'Every (minutes, ignored with a time)' : 'Every (minutes)', inp('schedule_minutes', w.schedule_minutes, '', 'number', 'min="5"')) : w.trigger === 'event' ? lab('Event', sel('event', w.event || Object.keys(META.events)[0], Object.entries(META.events).map(([k, v]) => [k, `${k} — ${v}`]))) : '<div></div>'}</div>
+  ${w.trigger === 'schedule' ? `<fieldset class="wf-days"><legend>Only on these days (none ticked = every day)</legend>${DAYS.map((d, i) => `<label class="chk"><input type="checkbox" data-day="${i}" ${(w.schedule_days || []).includes(i) ? 'checked' : ''}> ${d}</label>`).join(' ')}</fieldset>
+  ${lab('At this time of day (optional — runs once on each chosen day, server time)', inp('schedule_time', w.schedule_time, '', 'time'))}` : ''}
   <h4>Steps</h4><div id="wf-steps">${w.steps.map((s, i) => stepHtml(s, i, w.steps.length)).join('')}</div><div class="toolbar"><select id="wf-add" aria-label="Add a step"><option value="">Add a step…</option>${Object.entries(META.steps).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></div>`;
 }
 function setPath(o, key, val) { if (key.startsWith('t.')) o.targets[key.slice(2)] = val; else if (key.startsWith('p.')) (o.params = o.params || {})[key.slice(2)] = val; else o[key] = val; }
 async function editor(w) {
   META = META || await api('/workflows/meta'); DEVS = await api('/devices');
   WF = w ? JSON.parse(JSON.stringify(w)) : blank();
+  WF.schedule_days = String(WF.schedule_days || '').split(',').filter(x => x !== '').map(Number).concat(Array.isArray(w && w.schedule_days) ? w.schedule_days : []);
+  WF.schedule_time = WF.schedule_time || '';
   const m = OD.modal({ title: w ? 'Edit workflow' : 'New workflow', wide: true, ok: 'Save', body: '<div id="wf-ed"></div>',
-    onOk: async () => { const body = { name: WF.name, description: WF.description, trigger: WF.trigger, schedule_minutes: +WF.schedule_minutes || 0, event: WF.event || (WF.trigger === 'event' ? Object.keys(META.events)[0] : ''), enabled: WF.enabled, steps: WF.steps };
+    onOk: async () => { const body = { name: WF.name, description: WF.description, trigger: WF.trigger, schedule_minutes: +WF.schedule_minutes || 0, schedule_days: WF.schedule_days, schedule_time: WF.schedule_time, event: WF.event || (WF.trigger === 'event' ? Object.keys(META.events)[0] : ''), enabled: WF.enabled, steps: WF.steps };
       await api(w ? '/workflows/' + w.id : '/workflows', { method: w ? 'PUT' : 'POST', body }); OD.render(); } });
   const root = $('#wf-ed', m.el); drawEditor(root);
   const read = (el, chg) => {
@@ -127,6 +133,8 @@ async function editor(w) {
   };
   root.addEventListener('input', e => { if (e.target.matches('input:not([type=checkbox]),textarea')) read(e.target, false); });
   root.addEventListener('change', e => {
+    if (e.target.dataset.day !== undefined) { const d = +e.target.dataset.day; WF.schedule_days = WF.schedule_days.filter(x => x !== d); if (e.target.checked) WF.schedule_days.push(d); return; }
+    if (e.target.dataset.k === 'schedule_time') { WF.schedule_time = e.target.value; drawEditor(root); return; }
     if (e.target.id === 'wf-add') { if (e.target.value) { WF.steps.push(newStep(e.target.value)); drawEditor(root); } return; }
     if (e.target.dataset.k) read(e.target, true);
   });

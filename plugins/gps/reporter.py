@@ -27,6 +27,24 @@ $Server = '@SERVER@'; $Token = '@TOKEN@'
 $created = $false; $mutex = New-Object System.Threading.Mutex($true, 'Global\ITCenteralLocation', [ref]$created)
 if (-not $created) { exit 0 }
 function Get-Fix {
+  $why = ''
+  # 1) Windows Location Platform (Wi-Fi / GPS / cell) through the modern API: the most reliable on Windows 10 and 11
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Devices.Geolocation.Geolocator, Windows.Devices.Geolocation, ContentType = WindowsRuntime]
+    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    $g = New-Object Windows.Devices.Geolocation.Geolocator
+    $g.DesiredAccuracyInMeters = 100
+    $acc = $asTask.MakeGenericMethod([Windows.Devices.Geolocation.GeolocationAccessStatus]).Invoke($null, @([Windows.Devices.Geolocation.Geolocator]::RequestAccessAsync()))
+    $acc.Wait(8000) | Out-Null
+    if ($acc.Result -ne 'Allowed') { $why = 'Windows location access is ' + $acc.Result + ' (Settings, Privacy, Location)' }
+    else {
+      $t = $asTask.MakeGenericMethod([Windows.Devices.Geolocation.Geoposition]).Invoke($null, @($g.GetGeopositionAsync([TimeSpan]::FromMinutes(5), [TimeSpan]::FromSeconds(15))))
+      if ($t.Wait(20000)) { $c = $t.Result.Coordinate; return @{ lat = $c.Point.Position.Latitude; lon = $c.Point.Position.Longitude; acc = $c.Accuracy } }
+      $why = 'Windows could not work out a position (is Wi-Fi on?)'
+    }
+  } catch { $why = 'Windows location API: ' + $_.Exception.Message }
+  # 2) older .NET watcher as a fallback
   try {
     Add-Type -AssemblyName System.Device
     $w = New-Object System.Device.Location.GeoCoordinateWatcher([System.Device.Location.GeoPositionAccuracy]::Default)
@@ -34,13 +52,14 @@ function Get-Fix {
     for ($i = 0; $i -lt 12 -and $w.Position.Location.IsUnknown; $i++) { Start-Sleep -Milliseconds 700 }
     $l = $w.Position.Location
     if (-not $l.IsUnknown) { return @{ lat = $l.Latitude; lon = $l.Longitude; acc = $l.HorizontalAccuracy } }
-  } catch {}
-  return @{}
+    if (-not $why) { $why = 'Location service returned no position (status ' + $w.Permission + ')' }
+  } catch { if (-not $why) { $why = $_.Exception.Message } }
+  return @{ why = $why }
 }
 $started = Get-Date
 do {
   $body = Get-Fix
-  if ($body.acc -ne $null -and [double]::IsNaN([double]$body.acc)) { $body.Remove('acc') }
+  if ($body.ContainsKey('acc') -and ($body.acc -eq $null -or [double]::IsNaN([double]$body.acc))) { $body.Remove('acc') }
   $r = $null
   try { $r = Invoke-RestMethod -Method Post -Uri "$Server/api/pub/gps/report" -Headers @{ 'X-Device-Token' = $Token } -ContentType 'application/json' -Body ($body | ConvertTo-Json) -TimeoutSec 20 }
   catch {
@@ -67,7 +86,10 @@ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.
 
 WIN_INSTALL = r"""$ErrorActionPreference = 'Stop'
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this in an elevated (Administrator) PowerShell window.' }
+if (-not (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  if ($PSCommandPath) { Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""; exit }  # downloaded file: ask for rights itself
+  throw 'Run this in an elevated (Administrator) PowerShell window.'
+}
 @CLEAN@
 $dir = Join-Path $env:ProgramData 'ITCenteral'; New-Item -Force -ItemType Directory $dir | Out-Null
 $ps1 = Join-Path $dir 'location.ps1'; $vbs = Join-Path $dir 'location.vbs'

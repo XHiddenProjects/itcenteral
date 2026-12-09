@@ -332,3 +332,16 @@ div.code-toolbar>.toolbar>.toolbar-item>button:hover,div.code-toolbar>.toolbar>.
 .wf-log{margin:0;padding:12px 14px;min-height:260px;max-height:62vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1117;color:#e6edf3;font:.82rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;border-radius:0}
 @media(max-width:760px){.wf-view{grid-template-columns:minmax(0,1fr)}.wf-pipe{display:none}}
 .wf-run-head,.wf-card{padding:14px 16px}.wf-card .wf-runs{margin:8px -16px -14px}.wf-card .wf-run{padding:11px 16px}
+
+/* server management */
+.grid.cols3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.tm-devs { display: flex; flex-wrap: wrap; gap: 6px 16px; max-height: 180px; overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 8px; margin: 8px 0; }
+.tm-res { border-top: 1px solid var(--border); padding: 6px 0; }
+.tm-res summary { cursor: pointer; }
+.tm-res pre { max-height: 320px; overflow: auto; margin: 6px 0 0; }
+#bk-form { max-width: 760px; }
+.wf-days { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
+.wf-days .chk { margin-right: 10px; }
+.wf-days { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+.wf-days legend { padding: 0 6px; font-size: 12px; }

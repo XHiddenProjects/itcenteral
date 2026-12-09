@@ -7,7 +7,7 @@ const root = () => $('#root');
 const NAV = [
   ['Operations', [['dashboard', 'Dashboard', 'dashboard'], ['devices', 'Devices', 'monitor'], ['vulns', 'Vulnerabilities', 'shield'], ['compliance', 'Compliance & MDM', 'check']]],
   ['Service', [['helpdesk', 'Helpdesk', 'lifebuoy'], ['deploy', 'Deployment', 'package'], ['docs', 'Documentation', 'book']]],
-  ['Infrastructure', [['network', 'Network', 'globe'], ['ad', 'Active Directory', 'users', 'technician'], ['jobs', 'Jobs & tasks', 'clock'], ['workflows', 'Workflows', 'activity', 'technician']]],
+  ['Infrastructure', [['network', 'Network', 'globe'], ['ad', 'Active Directory', 'users', 'technician'], ['jobs', 'Jobs & tasks', 'clock'], ['workflows', 'Workflows', 'activity', 'technician'], ['server', 'Server', 'server', 'admin']]],
   ['Admin', [['settings', 'Settings', 'settings']]],
 ];
 

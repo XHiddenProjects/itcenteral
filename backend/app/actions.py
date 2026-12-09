@@ -77,8 +77,19 @@ Remove-Item $log,$done -ErrorAction SilentlyContinue
 $ProgressPreference='SilentlyContinue'
 $dir=Join-Path $env:ProgramData 'ITCenteral'; $log=Join-Path $dir 'wu.log'
 try {
-  $s=New-Object -ComObject Microsoft.Update.Session; $se=$s.CreateUpdateSearcher()
-  $r=$se.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+  $s=New-Object -ComObject Microsoft.Update.Session
+  # the update service sometimes times out on the first contact (0x80072EE2 / 0x80072EE7 / 0x80072EFD): reset its proxy settings, restart it and retry
+  $r=$null
+  for($try=1;$try -le 3 -and -not $r;$try++){
+    try { $se=$s.CreateUpdateSearcher(); $r=$se.Search("IsInstalled=0 and IsHidden=0 and Type='Software'") }
+    catch {
+      if($try -eq 3){ throw }
+      "Search attempt $try failed ($($_.Exception.Message)); retrying" | Out-File $log -Append -Encoding utf8
+      try { netsh winhttp import proxy source=ie | Out-Null } catch {}
+      Restart-Service -Name wuauserv,bits -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Seconds (15*$try)
+    }
+  }
   if($r.Updates.Count -eq 0){ 'No updates pending' | Out-File $log -Encoding utf8 }
   else {
     $c=New-Object -ComObject Microsoft.Update.UpdateColl
@@ -89,7 +100,12 @@ try {
     "Installed $($c.Count) update(s). Result=$($codes[[int]$res.ResultCode]) RebootRequired=$($res.RebootRequired)" | Out-File $log -Encoding utf8
     for($n=0;$n -lt $c.Count;$n++){ "  - $($c.Item($n).Title)" | Out-File $log -Append -Encoding utf8 }
   }
-} catch { "Failed: $($_.Exception.Message)" | Out-File $log -Encoding utf8 }
+} catch {
+  $m=$_.Exception.Message; $wsus=''
+  try { $wsus=(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction Stop).WUServer } catch {}
+  try { $net=(Test-NetConnection -ComputerName 'download.windowsupdate.com' -Port 80 -WarningAction SilentlyContinue).TcpTestSucceeded } catch { $net='unknown' }
+  "Failed: $m`r`nInternet reachability of download.windowsupdate.com:80 from the device: $net" + $(if($wsus){"`r`nThis device is told to use the WSUS server $wsus"}else{''}) | Out-File $log -Encoding utf8
+}
 New-Item -ItemType File (Join-Path $dir 'wu.done') -Force | Out-Null
 '@ | Set-Content -Path $ps1 -Encoding UTF8
 try {
@@ -171,6 +187,8 @@ def remediate(device: dict, check_id: str) -> connectors.Result:
     cmd = compliance.remediation_command(check_id)
     if not cmd or compliance.CHECKS[check_id][0] != device["os_family"]:
         raise UserError("No automated remediation for this check")
+    if device["os_family"] == "windows":  # surface the real reason instead of a bare "exit code 1"
+        cmd = ("$ErrorActionPreference='Stop'; try { " + cmd + "; 'Done.' } catch { Write-Output ('Failed: ' + $_.Exception.Message); exit 1 }")
     c = connectors.connect(device)
     try:
         return c.run(cmd, timeout=120, sudo=True)
@@ -179,6 +197,31 @@ def remediate(device: dict, check_id: str) -> connectors.Result:
 
 
 _DENIED = re.compile(r"access is denied|unauthorizedaccess|permission denied|operation not permitted|a password is required|not in the sudoers|must be root|requires root", re.I)
+
+
+HRESULT_HINTS = {
+    "80072ee2": "Windows Update could not reach Microsoft's update servers in time (timeout). Check that the device has internet access and working DNS, that no proxy or firewall blocks *.update.microsoft.com, and, if the device uses WSUS, that the WSUS server is reachable. A system-wide proxy can be reset with: netsh winhttp reset proxy",
+    "80072ee7": "The update server name could not be resolved. Check the device's DNS settings (and the WSUS address if one is configured).",
+    "80072efd": "The connection to the update server was refused or blocked. Check the firewall and proxy settings.",
+    "80072efe": "The connection to the update server was interrupted. Retry; check the network and any proxy.",
+    "80072f8f": "The device clock is wrong, so Windows Update refuses the secure connection. Fix the date and time, then retry.",
+    "8024402c": "Windows Update could not find its server (proxy or DNS problem; also seen with an unreachable WSUS).",
+    "80244022": "The update server answered 503 (busy). Retry in a few minutes.",
+    "80070005": "Access denied. Run this with a local administrator account.",
+    "8024a105": "Windows Update is busy or in a bad state; restart the Windows Update service (wuauserv) and retry.",
+    "80240438": "No network connection reaches the Windows Update service; check the internet connection and proxy.",
+    "800706ba": "The RPC server is unavailable: the Windows Firewall or a service on the device is blocking remote management.",
+}
+_HRESULT = re.compile(r"0x([0-9a-f]{8})", re.I)
+
+
+def error_hint(output: str) -> str:
+    """A plain-language next step for a known Windows error code in the output (e.g. 0x80072EE2)."""
+    for m in _HRESULT.finditer(output or ""):
+        h = HRESULT_HINTS.get(m.group(1).lower())
+        if h:
+            return h
+    return ""
 
 
 def privilege_hint(device: dict, output: str) -> str:

@@ -53,16 +53,28 @@ Create accounts under **Settings, Users**. Give people the lowest role that lets
 
 ITCenteral talks to Windows through **WinRM**. HTTPS (port **5986**) is recommended.
 
-## 1. Prepare the computer (run once in an elevated PowerShell)
+## 1. Prepare the computer: the enrolment command
 
-```powershell
-Enable-PSRemoting -Force
-$c = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME -CertStoreLocation Cert:\\LocalMachine\\My
-New-Item WSMan:\\LocalHost\\Listener -Transport HTTPS -Address * -CertificateThumbPrint $c.Thumbprint -Force
-New-NetFirewallRule -DisplayName "WinRM HTTPS" -Direction Inbound -LocalPort 5986 -Protocol TCP -Action Allow
-```
+Open **Settings, Enrolment**, choose *Windows*, and either copy the command or press **Download script file** and run the `.ps1` on the computer (right-click, *Run with PowerShell*; it asks for administrator rights itself). Commands are syntax-highlighted and long ones are always offered as a file so nothing has to be pasted.
 
-On a domain, use a certificate from your own certificate authority and push the settings with Group Policy instead.
+The command, run as administrator:
+
+- turns on PowerShell remoting with `Enable-PSRemoting -Force -SkipNetworkProfileCheck`, so it works on Public, Private and Domain networks alike;
+- **removes the old WinRM certificate and HTTPS listener**, creates a new self-signed certificate (valid two years) and a new listener, and replaces the firewall rules for ports 5985 and 5986 on every network profile;
+- allows local administrator accounts to connect remotely (`LocalAccountTokenFilterPolicy`) and arms the network card for **Wake-on-LAN**;
+- reports the new certificate's fingerprint to ITCenteral, which replaces its stored copy, so no *Trust new certificate* click is needed.
+
+Running it again is always safe. If you see *"Run this in an elevated PowerShell"*, the window is not elevated: right-click PowerShell, **Run as administrator**.
+
+On a domain, you can use a certificate from your own certificate authority and push the settings with Group Policy instead; ITCenteral then reports that certificate's expiry but does not replace it.
+
+### Asleep computers
+
+Before connecting, ITCenteral sends a Wake-on-LAN packet to a sleeping device and waits for it to answer. This needs a network card that supports it (enabled by the enrolment command and, on some PCs, in the BIOS), a **wired** connection and the same network segment as the server. Most Wi-Fi laptops in Modern Standby cannot be woken this way; leave them awake or on power.
+
+### Certificates run out
+
+Under **Server, Certificates** every device's certificates (WinRM, Remote Desktop, LDAPS, HTTPS and the machine store) are checked every 12 hours. When one is within the warning window (30 days by default) the device is flagged and a `cert.expiring` event fires. **Renew** replaces the ITCenteral WinRM certificate remotely and re-trusts it; **Renew expiring** does that for every device that needs it.
 
 ## 2. Add the credential
 
@@ -85,6 +97,7 @@ Devices, **Add device**: operating system *Windows*, the IP address or name, pro
 
 ## If it fails
 
+- **"timed out"**: the computer is asleep (see above), the firewall blocks 5986, or WinRM is not enabled. Run the enrolment command on it again; that fixes all three causes it can fix. Long scripts are uploaded in pieces, so their length is not the cause.
 - **"certificate is not trusted"**: ITCenteral pins a Windows computer's WinRM certificate the first time it connects, so self-signed certificates normally just work. This message now means the certificate **changed** since then. Run the enrolment command on the computer again (it replaces the certificate and the server's copy), or open the device and choose **Trust new certificate**.
 - **"authentication failed"**: wrong username or password, or the account is not an administrator.
 - **"could not connect"**: the firewall blocks port 5986, or WinRM is not enabled.
@@ -332,7 +345,26 @@ Press **Generate self-signed certificate**. The form is filled in with this comp
 
 ## Backups
 
-Back up the **data folder** (database, `vault.key`, `jwt.key`, uploads, plugins). `vault.key` encrypts saved passwords and tokens: **a database restored without its `vault.key` cannot decrypt them**, and you will have to re-enter credentials."""),
+**Server, Backups** can back up for you: every N hours or at a time of day, to a local folder (a mounted share works) and optionally to an **SFTP server**, with a retention policy that deletes backups beyond the newest N or older than N days. Seal backups with a passphrase; a backup that includes the key files **must** be sealed. **Verify** opens a backup the way a restore would. To restore, stop ITCenteral, put the database (and keys) from the backup into the data folder and start it again.
+
+By hand: back up the **data folder** (database, `vault.key`, `jwt.key`, uploads, plugins). `vault.key` encrypts saved passwords and tokens: **a database restored without its `vault.key` cannot decrypt them**, and you will have to re-enter credentials."""),
+
+    ("Server management: uptime, backups, certificates and the terminal", "server,backups,uptime,certificates,terminal", """# Server management
+
+Open **Server** in the sidebar (administrators).
+
+## Health and uptime
+Shows version, how long ITCenteral has been running, database size, free disk and the biggest tables, with buttons to **check** the database, **compact** it and **delete old records**. The uptime table lists the server, every device and every monitor with percent up over 7, 30 or 90 days and recent changes. Time while ITCenteral itself was stopped counts as server downtime.
+
+## Backups
+Schedule, retention, local and SFTP destinations, passphrase sealing, verification and download. Old backups expire by count (*keep the newest N*) and by age (*older than N days*); a backup is kept if either rule keeps it. A failed scheduled backup raises the `backup.failed` event, which webhooks, workflows and the *Alerts to helpdesk tickets* plugin can use.
+
+## Certificates
+See *Connecting a Windows computer*. Linux and macOS devices are checked too (their Let's Encrypt certificates), and **Renew** runs `certbot renew` there.
+
+## Terminal
+Pick an operating system, tick devices, type one command and run it on all of them at once (10 at a time). Each device shows its own output and exit code; devices of another OS are skipped. Sleeping devices are woken first. Every run is in the audit log. Needs the *Run scripts* privilege, so use it carefully.
+"""),
 
     ("Plugins, themes and integrations", "plugins,themes,webhooks", """# Plugins, themes and webhooks
 

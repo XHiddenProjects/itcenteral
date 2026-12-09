@@ -194,7 +194,7 @@ def test_plugin_install_is_static_only(client, admin):
 def test_builtin_example_plugins_are_valid():
     from app import plugins
     found = plugins.discover()
-    for pid in ("theme-swapper", "hello-page", "python-audit-log"):
+    for pid in ("theme-swapper", "hello-page", "python-audit-log", "alert-tickets"):
         assert pid in found, pid
 
 
@@ -419,7 +419,9 @@ def test_enrolment_urls_and_enrol(client, admin, viewer):
 def test_winrm_failure_is_reported_as_connect_error_with_a_hint(monkeypatch):
     """An SSL failure on an already-open session is reported as a ConnectError with a hint (never an AttributeError)."""
     import requests
-    from app import connectors, network
+    from app import connectors, network, wake
+    monkeypatch.setattr(wake, "ensure_awake", lambda d, ports, wait=75.0: True)
+    monkeypatch.setattr(network, "_open_ports", lambda ip, ports, t: [5986])
     monkeypatch.setattr(network, "fetch_peer_cert", lambda h, p, t=8.0: b"cert-1")
     dev = {"address": "10.9.9.9", "protocol": "winrm-https", "port": None, "os_family": "windows"}
     c = connectors.WinRMConnector(dev, {"username": "u", "password": "p"})
@@ -435,7 +437,9 @@ def test_winrm_failure_is_reported_as_connect_error_with_a_hint(monkeypatch):
 
 def test_winrm_self_signed_certificate_is_pinned_automatically(monkeypatch):
     import hashlib
-    from app import connectors, db, network
+    from app import connectors, db, network, wake
+    monkeypatch.setattr(wake, "ensure_awake", lambda d, ports, wait=75.0: True)
+    monkeypatch.setattr(network, "_open_ports", lambda ip, ports, t: [5986])
     certs = {"v": b"cert-1"}
     monkeypatch.setattr(network, "fetch_peer_cert", lambda h, p, t=8.0: certs["v"])
     monkeypatch.setattr(network, "chains_to_trusted_ca", lambda h, p, t=8.0: False)
@@ -1032,3 +1036,120 @@ def test_plugin_and_theme_language_packs_merge_under_core(client, admin, tmp_pat
     assert m2[key] == core[key] and m2.get("Only mine") == "Solo mío"
     client.put("/api/plugins/evil/enabled", headers=admin, json={"enabled": False})
     client.put("/api/plugins/gps/enabled", headers=admin, json={"enabled": False})
+
+
+def test_wake_on_lan_and_long_script_upload(monkeypatch):
+    import base64
+    from app import connectors, network, wake
+    assert wake.magic_packet("aa:bb:cc:dd:ee:ff") == b"\xff" * 6 + bytes.fromhex("aabbccddeeff") * 16
+    with pytest.raises(ValueError):
+        wake.magic_packet("nope")
+    # asleep: the first probes fail, a magic packet goes out, then the port answers
+    seq = iter([False, False, True, True])
+    sent = []
+    monkeypatch.setattr(wake, "port_up", lambda a, p, t=1.5: next(seq, True))
+    monkeypatch.setattr(wake, "send", lambda mac, addr=None: sent.append(mac) or 1)
+    monkeypatch.setattr(wake, "mac_for", lambda d: "aa:bb:cc:dd:ee:ff")
+    monkeypatch.setattr(wake.time, "sleep", lambda s: None)
+    assert wake.ensure_awake({"address": "10.0.0.9", "name": "pc"}, [5986]) is True and sent == ["aa:bb:cc:dd:ee:ff"]
+    # a long script is uploaded in small pieces and run from a file, never as one oversized command line
+    monkeypatch.setattr(wake, "ensure_awake", lambda d, ports, wait=75.0: True)
+    monkeypatch.setattr(network, "_open_ports", lambda ip, ports, t: [5985])
+    c = connectors.WinRMConnector({"address": "10.0.0.9", "protocol": "winrm", "port": None, "os_family": "windows"}, {"username": "u", "password": "p"})
+    cmds = []
+
+    class R:
+        status_code, std_out, std_err = 0, b"ok", b""
+
+    class S:
+        def run_ps(self, cmd):
+            cmds.append(cmd); return R()
+    c.sess = S()
+    big = "Write-Output 'x'\n" * 600
+    assert c.run(big).out == "ok"
+    assert max(len(x) for x in cmds) < 2200 and len(cmds) > 4
+    chunks = "".join(x.split("', ")[0].split("'")[-1] if "AppendAllText" in x else "" for x in cmds)
+    chunks = "".join(x[x.index("b64\", '") + 7:x.rindex("')")] for x in cmds if "AppendAllText" in x)
+    assert base64.b64decode(chunks).decode() == big
+
+
+def test_workflow_schedule_days_and_time():
+    import time as _t
+    from app import workflows
+    now = _t.time()
+    lt = _t.localtime(now)
+    w = {"schedule_days": "", "schedule_time": "", "schedule_minutes": 60, "last_run": 0}
+    assert workflows.schedule_due(w, now)
+    w["schedule_days"] = str((lt.tm_wday + 1) % 7)
+    assert not workflows.schedule_due(w, now)  # wrong weekday
+    w["schedule_days"] = str(lt.tm_wday)
+    w["schedule_time"] = "23:59" if (lt.tm_hour, lt.tm_min) < (23, 59) else "00:00"
+    assert workflows.schedule_due(w, now) == ((lt.tm_hour, lt.tm_min) >= (int(w["schedule_time"][:2]), int(w["schedule_time"][3:])))
+    w["schedule_time"] = "00:00"; w["last_run"] = 0
+    assert workflows.schedule_due(w, now)
+    w["last_run"] = now
+    assert not workflows.schedule_due(w, now)  # already ran today
+
+
+def test_workflow_schedule_saved_via_api(client, admin):
+    body = {"name": "Weekday nine", "trigger": "schedule", "schedule_days": [0, 2, 4], "schedule_time": "09:00",
+            "steps": [{"type": "notify", "message": "hi"}]}
+    r = client.post("/api/workflows", headers=admin, json=body)
+    assert r.status_code == 200, r.text
+    row = [w for w in client.get("/api/workflows", headers=admin).json() if w["name"] == "Weekday nine"][0]
+    assert row["schedule_days"] == "0,2,4" and row["schedule_time"] == "09:00"
+    bad = client.post("/api/workflows", headers=admin, json={**body, "name": "bad time", "schedule_time": "25:00"})
+    assert bad.status_code == 400
+
+
+def test_server_backups_policy_and_verify(client, admin, tmp_path):
+    d = tmp_path / "bk"
+    pol = {"enabled": True, "interval_hours": 24, "local_dir": str(d), "keep_last": 2, "keep_days": 0, "include_keys": True, "passphrase": ""}
+    assert client.put("/api/server/backups/policy", headers=admin, json=pol).status_code == 400  # keys need a passphrase
+    pol["passphrase"] = "long enough phrase"
+    r = client.put("/api/server/backups/policy", headers=admin, json=pol)
+    assert r.status_code == 200 and r.json()["passphrase_set"] and "passphrase" not in r.json()
+    import time as _t
+    for i in range(3):
+        b = client.post("/api/server/backups/run", headers=admin)
+        assert b.status_code == 200, b.text
+        _t.sleep(1.1)
+    items = client.get("/api/server/backups", headers=admin).json()["items"]
+    assert len(items) == 2 and all(i["sealed"] for i in items)  # the oldest one expired
+    v = client.post(f"/api/server/backups/{items[0]['name']}/verify", headers=admin, json={})
+    assert v.status_code == 200 and v.json()["ok"] and v.json()["has_keys"]
+    assert client.post(f"/api/server/backups/{items[0]['name']}/verify", headers=admin, json={"passphrase": "wrong wrong"}).status_code == 400
+    assert client.get("/api/server/backups/../../etc/passwd", headers=admin).status_code in (400, 404)
+    assert client.delete(f"/api/server/backups/{items[1]['name']}", headers=admin).status_code == 200
+    assert client.get("/api/server/health", headers=admin).json()["db_bytes"] > 0
+    assert client.get("/api/server/uptime", headers=admin).json()["items"]  # the server's own start is logged
+
+
+def test_backup_expiry_rules():
+    import time as _t
+    from app import serverops
+    now = _t.time()
+    items = [(f"n{i}", now - i * 86400) for i in range(6)]
+    assert serverops._expire(items, {"keep_last": 2, "keep_days": 0}) == ["n2", "n3", "n4", "n5"]
+    assert serverops._expire(items, {"keep_last": 0, "keep_days": 3}) == ["n3", "n4", "n5"]
+    assert serverops._expire(items, {"keep_last": 1, "keep_days": 3}) == ["n3", "n4", "n5"]
+
+
+def test_terminal_and_cert_endpoints(client, admin, tech, monkeypatch):
+    from app import actions, connectors, db
+    did = db.insert("devices", name="termbox", address="10.9.9.9", os_family="linux", protocol="ssh", status="online")
+    wid = db.insert("devices", name="winbox", address="10.9.9.8", os_family="windows", protocol="winrm", status="online")
+    monkeypatch.setattr(actions, "run_script", lambda d, s, timeout=300: connectors.Result(0, "hello from " + d["name"], ""))
+    assert client.post("/api/terminal/run", headers=tech, json={"command": "id", "device_ids": [did], "os_family": "linux"}).status_code == 403
+    r = client.post("/api/terminal/run", headers=admin, json={"command": "id", "device_ids": [did, wid], "os_family": "linux"})
+    assert r.status_code == 200, r.text
+    import time as _t
+    for _ in range(50):
+        j = client.get("/api/terminal/jobs/" + r.json()["job"], headers=admin).json()
+        if j["finished"]:
+            break
+        _t.sleep(0.1)
+    assert j["results"][str(did)]["output"] == "hello from termbox"
+    assert j["results"][str(wid)]["status"] == "skipped"
+    c = client.get("/api/certs", headers=tech)
+    assert c.status_code == 200 and any(i["id"] == did for i in c.json()["items"])

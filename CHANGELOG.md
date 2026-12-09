@@ -3,6 +3,33 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.14] - 2026-12-09
+
+### Added
+
+- **Server page (administrators).** *Health & uptime* shows version, run time, database size, free disk and table sizes, with database check, compact and clean-up of old records, plus uptime and downtime percentages for the server itself (gaps while ITCenteral was stopped are recorded), every device and every monitor over 7, 30 or 90 days. *Backups* are scheduled (every N hours or at a time of day), written locally and optionally copied to an SFTP server, with a retention policy (keep the newest N and/or delete after N days, applied locally and remotely), optional passphrase sealing, verify and download. *Certificates* and *Terminal* are below. New privilege `server.manage`.
+- **Certificate expiry for every device.** WinRM, Remote Desktop, LDAPS and HTTPS certificates are read from each device, and with a credential the Windows machine store and Let's Encrypt certificates on Linux/macOS. Checked every 12 hours; a `cert.expiring` event fires when one gets inside the warning window (30 days by default). **Renew** replaces the ITCenteral WinRM certificate remotely and re-pins it; **Renew expiring** does it for all devices; Linux/macOS run `certbot renew`.
+- **Multi-device terminal.** Run one command on many devices of one operating system at once (10 in parallel, up to 100 devices) with per-device output and exit code; devices of another OS are skipped; every run is audited.
+- **Workflow schedules by weekday and time.** *Runs on a schedule* can be limited to chosen days and run once at a time of day (server time).
+- **Wake-on-LAN.** Sleeping devices are woken before WinRM or SSH connects (needs an armed wired network card on the same segment; the enrolment command arms it).
+- **Downloadable scripts.** Long enrolment and GPS install commands are offered as a `.ps1` or `.sh` file to run; commands are syntax-highlighted.
+- **Alerts to helpdesk tickets plugin** (certificate expiring, backup failed, critical finding, task failed).
+- Events `cert.expiring` and `backup.failed`.
+
+### Changed
+
+- The Windows enrolment command forces `Enable-PSRemoting -Force -SkipNetworkProfileCheck`, opens WinRM on every network profile, uses a reliable administrator check (and self-elevates when run as a file), and refreshes the pinned certificate. WinRM calls use longer timeouts and fall back to the alternative port; long scripts are uploaded in pieces instead of one oversized command line.
+- Installing OS updates retries the search, resets the update proxy, restarts the update services and, on failure, reports whether the device can reach Microsoft and whether a WSUS server is configured. Known Windows error codes (such as `0x80072EE2`) now come with a plain-language hint, and PowerShell error output is cleaned of CLIXML noise.
+- GitHub Actions upgraded: checkout v7, setup-node v7, setup-python v7, upload-artifact v7, download-artifact v8, attest-build-provenance v4, action-gh-release v3.
+- A backend that cannot be reached returns a clear error instead of a gateway error, and slow proxies get a friendly "took too long" message in the browser.
+
+### Fixed
+
+- GPS page error *Cannot set properties of null (setting 'innerHTML')*; the GPS popup now fits the screen; the GPS device shows why there is no fix; location reads use the Windows location API.
+- Dialogs opening several layers deep and needing several clicks to close.
+- The documentation editor choice did not offer HTML or BBCode.
+- *Remediate* failing with a bare "error 1": the real error is shown with a hint.
+
 ## [0.0.13] - 2026-12-08
 
 ### Added
@@ -294,6 +321,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[0.0.14]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.14
 [0.0.13]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.13
 [0.0.12]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.12
 [0.0.11]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.11

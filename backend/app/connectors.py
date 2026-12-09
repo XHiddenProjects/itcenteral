@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import paramiko
 
-from . import db, network, security
+from . import wake, db, network, security
 from .errors import PublicError
 
 logger = logging.getLogger("itcenteral.connectors")
@@ -90,6 +90,9 @@ class SSHConnector:
             kw["pkey"] = pkey
         else:
             kw["password"] = cred.get("password", "")
+        if not wake.ensure_awake(device, [device.get("port") or 22]):
+            raise ConnectError("SSH connection failed: the device did not answer on port " + str(device.get("port") or 22)
+                               + (" (it may be asleep or off; Wake-on-LAN was tried)" if wake.enabled() and wake.mac_for(device) else " (it may be asleep or off)"))
         for attempt in (1, 2, 3):  # a busy host, Wi-Fi hiccup or a slow banner often succeeds on the second try
             try:
                 self.client.connect(**kw)
@@ -168,29 +171,73 @@ def _pin_winrm_cert(device: dict, host: str, port: int) -> None:
         db.audit("system", "tls_pin" if not pinned else "tls_repin", device.get("name") or str(device["id"]), fp[:16], host)
 
 
+def clean_clixml(text: str) -> str:
+    """PowerShell over WinRM returns errors as CLIXML ('#< CLIXML <Objs ...'). Turn that into the plain message."""
+    import re
+    if "#< CLIXML" not in text and "<Objs" not in text:
+        return text
+    parts = re.findall(r'<S S="(?:Error|error)">(.*?)</S>', text, re.S)
+    if not parts:
+        return re.sub(r"<[^>]+>", "", text).strip() or text
+    import html
+    msg = html.unescape("".join(parts))
+    msg = re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m.group(1), 16)), msg)
+    return msg.replace("\r", "").strip() + "\n"
+
+
 class WinRMConnector:
+    CHUNK = 1500          # characters of base64 per upload command: PowerShell's command line is limited to ~8000 characters
+    DIRECT_MAX = 2400     # scripts up to this size go in one request
+
     def __init__(self, device: dict, cred: dict | None):
         import winrm
         if not cred:
             raise ConnectError("No credential assigned to this device")
         self.device = device  # used in log messages when a request fails
-        port = device.get("port") or (5986 if device["protocol"] == "winrm-https" else 5985)
-        scheme = "https" if device["protocol"] == "winrm-https" else "http"
+        addr = device["address"]
+        https = device["protocol"] == "winrm-https"
+        want = device.get("port") or (5986 if https else 5985)
+        ports = [want] + [p for p in (5986, 5985) if p != want]
+        # wake the computer if it is asleep, then see which management port is actually open (a Windows machine often has only 5985
+        # until it is enrolled, and a closed/filtered 5986 is what made every request "time out")
+        if not wake.ensure_awake(device, ports):
+            raise ConnectError("WinRM connection failed: the device did not answer on port " + " or ".join(str(x) for x in ports)
+                               + (" (it may be asleep or off; Wake-on-LAN was tried)" if wake.enabled() and wake.mac_for(device) else
+                                  " (it may be asleep or off, or a firewall blocks it; run the enrolment command on the device)"))
+        open_ports = network._open_ports(addr, ports, 2.0)
+        if want not in open_ports and open_ports:
+            want = open_ports[0]
+            https = want == 5986 or (want != 5985 and https)
+            logger.info("WinRM on %s: using port %s instead", addr, want)
+            if device.get("id"):
+                try:
+                    db.update("devices", device["id"], protocol="winrm-https" if https else "winrm", port=None if want in (5985, 5986) else want)
+                except Exception:  # noqa: BLE001
+                    pass
+        scheme = "https" if https else "http"
         transport = cred.get("transport", "ntlm")
         kw = {"transport": transport, "operation_timeout_sec": 60, "read_timeout_sec": 90}
         if scheme == "https":
             if not device.get("allow_insecure_tls"):
-                _pin_winrm_cert(device, device["address"], port)  # raises when the certificate is not the pinned one
+                _pin_winrm_cert(device, addr, want)  # raises when the certificate is not the pinned one
             kw["server_cert_validation"] = "ignore"  # identity was just checked against the pinned fingerprint (or the option is on)
-        self.sess = winrm.Session(f"{scheme}://{device['address']}:{port}/wsman",
-                                  auth=(cred["username"], cred["password"]), **kw)
+        self.sess = winrm.Session(f"{scheme}://{addr}:{want}/wsman", auth=(cred["username"], cred["password"]), **kw)
 
-    def run(self, script: str, timeout: int = 120, sudo: bool = False) -> Result:
+    def _set_timeout(self, timeout: int) -> None:
+        """Long jobs (updates, installs) need the WinRM operation and HTTP read timeouts raised, not just our own wait."""
+        try:
+            proto = self.sess.protocol
+            proto.operation_timeout_sec = max(30, int(timeout))
+            proto.read_timeout_sec = max(60, int(timeout) + 30)
+            proto.transport.read_timeout_sec = proto.read_timeout_sec
+        except Exception:  # noqa: BLE001 - attribute names differ between pywinrm versions; the defaults still work
+            pass
+
+    def _ps(self, script: str):
         import winrm.exceptions as wx
         for attempt in (1, 2):
             try:
-                r = self.sess.run_ps(script)
-                return Result(r.status_code, r.std_out.decode("utf-8", "replace"), r.std_err.decode("utf-8", "replace"))
+                return self.sess.run_ps(script)
             except wx.InvalidCredentialsError:
                 raise ConnectError("WinRM authentication failed")
             except Exception as e:
@@ -200,6 +247,29 @@ class WinRMConnector:
                 if attempt == 2 or not transient:
                     raise ConnectError("WinRM connection failed: " + _why(e))
                 time.sleep(2)
+
+    def run(self, script: str, timeout: int = 120, sudo: bool = False) -> Result:
+        self._set_timeout(timeout)
+        if len(script) > self.DIRECT_MAX:
+            return self._run_long(script)
+        r = self._ps(script)
+        return Result(r.status_code, r.std_out.decode("utf-8", "replace"), clean_clixml(r.std_err.decode("utf-8", "replace")))
+
+    def _run_long(self, script: str) -> Result:
+        """A script too big for one command line: upload it in small pieces to a temp file, run it from there, delete it."""
+        import secrets
+        tag = secrets.token_hex(6)
+        path = "$env:TEMP\\itc-" + tag
+        b64 = base64.b64encode(script.encode("utf-8")).decode()
+        self._ps(f"Remove-Item \"{path}.b64\" -Force -ErrorAction SilentlyContinue")
+        for i in range(0, len(b64), self.CHUNK):
+            r = self._ps(f"[IO.File]::AppendAllText(\"{path}.b64\", '{b64[i:i + self.CHUNK]}')")
+            if r.status_code != 0:
+                raise ConnectError("Could not upload the script to the device: " + r.std_err.decode("utf-8", "replace")[:200])
+        runner = (f"$f = \"{path}.b64\"; try {{ $s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([IO.File]::ReadAllText($f))) }} "
+                  f"finally {{ Remove-Item $f -Force -ErrorAction SilentlyContinue }}; & ([scriptblock]::Create($s))")
+        r = self._ps(runner)
+        return Result(r.status_code, r.std_out.decode("utf-8", "replace"), clean_clixml(r.std_err.decode("utf-8", "replace")))
 
     def close(self) -> None:
         pass

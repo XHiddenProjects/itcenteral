@@ -707,6 +707,8 @@ class WorkflowIn(BaseModel):
     description: str = Field("", max_length=300)
     trigger: Literal["manual", "schedule", "event"] = "manual"
     schedule_minutes: int = Field(0, ge=0, le=525600)
+    schedule_days: list[int] = Field(default_factory=list, max_length=7)
+    schedule_time: str = Field("", max_length=5)
     event: str = Field("", max_length=60)
     enabled: bool = True
     steps: list[dict] = Field(default_factory=list, max_length=workflows.MAX_STEPS)

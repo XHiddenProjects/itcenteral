@@ -91,6 +91,9 @@ CREATE TABLE IF NOT EXISTS tasks(
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, ts REAL, actor TEXT, action TEXT, target TEXT, detail TEXT, ip TEXT);
 CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor);
+CREATE TABLE IF NOT EXISTS uptime_log(
+  id INTEGER PRIMARY KEY, kind TEXT, ref INTEGER, name TEXT, status TEXT, ts REAL);
+CREATE INDEX IF NOT EXISTS uptime_log_ref ON uptime_log(kind, ref, ts);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS vuln_cache(id TEXT PRIMARY KEY, data TEXT, fetched REAL);
 CREATE TABLE IF NOT EXISTS api_keys(
@@ -124,8 +127,8 @@ MIGRATIONS = [
     ("users", "mfa_secret", "TEXT"), ("users", "mfa_enabled", "INTEGER DEFAULT 0"), ("users", "mfa_backup", "TEXT"),
     ("users", "mfa_last_step", "INTEGER DEFAULT 0"),
     ("devices", "last_error", "TEXT"), ("devices", "last_error_at", "REAL"), ("devices", "mobile_token", "TEXT"),
-    ("devices", "managed_by", "TEXT DEFAULT 'manual'"), ("devices", "tls_pin", "TEXT"), ("workflow_runs", "steps_state", "TEXT DEFAULT '[]'"),
-    ("tasks", "device_id", "INTEGER"),
+    ("devices", "managed_by", "TEXT DEFAULT 'manual'"), ("devices", "tls_pin", "TEXT"), ("devices", "mac", "TEXT"), ("workflow_runs", "steps_state", "TEXT DEFAULT '[]'"),
+    ("tasks", "device_id", "INTEGER"), ("devices", "cert_expiry", "REAL"), ("devices", "cert_checked", "REAL"), ("devices", "cert_info", "TEXT"), ("workflows", "schedule_days", "TEXT DEFAULT ''"), ("workflows", "schedule_time", "TEXT DEFAULT ''"),
     ("doc_spaces", "slug", "TEXT"), ("doc_spaces", "published", "INTEGER DEFAULT 0"), ("doc_spaces", "published_at", "REAL"),
     ("doc_spaces", "pub_index", "INTEGER DEFAULT 0"), ("doc_pages", "hide_public", "INTEGER DEFAULT 0"),
 ]

@@ -24,6 +24,7 @@ PRIVS: list[tuple[str, str, str, int]] = [
     ("jobs.manage", "Create and change scheduled jobs", "Operations", 3),
     ("mdm.manage", "Manage mobile / compliance policies", "Operations", 3),
     ("network.manage", "Run discovery, adopt assets, manage monitors", "Network", 2),
+    ("server.manage", "Server management: backups, uptime, database health", "Operations", 3),
     ("ad.view", "View Active Directory", "Active Directory", 2),
     ("ad.act", "Unlock, disable and reset accounts in Active Directory", "Active Directory", 2),
     ("ad.directory", "Create, edit and delete Active Directory users and groups", "Active Directory", 3),
@@ -80,6 +81,10 @@ _r(r"^/api/ad/(users|groups)(/[^/]+)?$", GET="ad.view", ANY="ad.directory")
 _r(r"^/api/ad", ANY="ad.view")
 _r(r"^/api/audit", ANY="audit.view")
 _r(r"^/api/(users|roles)", ANY="users.manage")
+_r(r"^/api/server/(health|uptime|db|prune|backups)", ANY="server.manage")
+_r(r"^/api/terminal", ANY="devices.admin_actions")
+_r(r"^/api/certs/(\d+/renew|renew-expiring|settings)", ANY="devices.admin_actions")
+_r(r"^/api/certs", GET="devices.scan", ANY="devices.scan")
 _r(r"^/api/workflows/runs/\d+/(approve|reject|cancel|rerun)", ANY="workflows.run")
 _r(r"^/api/workflows/\d+/run", ANY="workflows.run")
 _r(r"^/api/workflows", GET="workflows.run", ANY="workflows.manage")
