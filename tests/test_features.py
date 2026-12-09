@@ -1129,7 +1129,7 @@ def test_backup_expiry_rules():
     import time as _t
     from app import serverops
     now = _t.time()
-    items = [(f"n{i}", now - i * 86400) for i in range(6)]
+    items = [(f"n{i}", now - i * 86400 - 60) for i in range(6)]  # a minute past each day boundary: no clock-resolution flakiness
     assert serverops._expire(items, {"keep_last": 2, "keep_days": 0}) == ["n2", "n3", "n4", "n5"]
     assert serverops._expire(items, {"keep_last": 0, "keep_days": 3}) == ["n3", "n4", "n5"]
     assert serverops._expire(items, {"keep_last": 1, "keep_days": 3}) == ["n3", "n4", "n5"]
