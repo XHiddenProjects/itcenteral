@@ -11,6 +11,7 @@ ITCenteral moves from agentless (WinRM/SSH) to an **agent** model. Read the upgr
 
 - **Agents.** A small outbound-only agent (PowerShell on Windows, POSIX shell on Linux and macOS) replaces WinRM and SSH. New **Agents** page: download a self-enrolling installer per OS (`.ps1`, `.sh`, `.command`), an iOS/iPadOS web-clip profile and an Android install link, manage expiring enrolment keys, update, ping, uninstall and revoke. Agents authenticate with per-computer tokens (stored hashed), update themselves, pin self-signed server certificates, and need no inbound ports. The installers add only an outbound firewall rule for the server port.
 - **Backup plans, like Windows Server Backup.** Entire server (all volumes, system state, bare-metal recovery), specific volumes, or files and folders, for this server or any agent computer; scheduled by weekday and time or interval, or run once; to local/external disks, network shares or the ITCenteral server; Windows uses `wbadmin` with VSS and a dedicated drive (versions managed automatically) or share (latest only); retention by count and age; sealed archives; optional SFTP copy; verify, download, delete and restore; a recovery guide for same-server restore and bare-metal or different-hardware recovery on Windows, Linux and macOS.
+- `.github/dependabot.yml` (GitHub Actions, pip, npm and Docker, weekly, grouped).
 - Diagram dropdown in all three editors (Markdown, HTML, BBCode); unique toolbar icons.
 
 ### Changed
@@ -30,6 +31,8 @@ ITCenteral moves from agentless (WinRM/SSH) to an **agent** model. Read the upgr
 
 - BBCode `[code]` blocks lost new lines and tabs, and `[mermaid]` blocks failed to render (line breaks were turned into `<br>` inside `<pre>`).
 - Deleted monitors and devices stayed in the uptime table.
+- CodeQL: backup path validation no longer uses a backtracking regular expression, and agent uploads are confined to the device's upload folder with a resolved-path check.
+- A backup test that assumed Linux tools on the Windows CI runner.
 
 ### Upgrade notes
 

@@ -20,8 +20,33 @@ from .errors import UserError
 
 TYPES = ("full", "volumes", "files")
 WIN_DRIVE = re.compile(r"^[A-Za-z]:\\?$")
-WIN_PATH = re.compile(r"^([A-Za-z]:\\|\\\\[^\\/:*?\"<>|\x00-\x1f]+\\[^\\/:*?\"<>|\x00-\x1f]+)[^*?\"<>|\x00-\x1f]*$")
-WIN_SHARE = re.compile(r"^\\\\[^\\/:*?\"<>|\x00-\x1f]+\\[^\\/:*?\"<>|\x00-\x1f]+(\\[^*?\"<>|\x00-\x1f]*)?$")
+_BAD_WIN = frozenset('*?"<>|')
+
+
+def _win_clean(p: str) -> bool:
+    return not any(c in _BAD_WIN or ord(c) < 32 for c in p)
+
+
+def _unc_parts(p: str) -> list[str] | None:
+    """['host', 'share', ...] for \\\\host\\share[\\sub], else None (plain splitting, no backtracking patterns)."""
+    if not p.startswith("\\\\"):
+        return None
+    parts = p[2:].split("\\")
+    return parts if len(parts) >= 2 and parts[0] and parts[1] and ":" not in parts[0] + parts[1] and "/" not in parts[0] + parts[1] else None
+
+
+def is_win_share(p: str) -> bool:
+    return len(p) < 1000 and _win_clean(p) and _unc_parts(p) is not None
+
+
+def is_win_path(p: str) -> bool:
+    if len(p) >= 1000 or not _win_clean(p):
+        return False
+    if len(p) >= 3 and p[0].isalpha() and p[0].isascii() and p[1:3] == ":\\":
+        return ":" not in p[2:]
+    return _unc_parts(p) is not None
+
+
 UNIX_PATH = re.compile(r"^/[^\x00-\x1f]*$")
 
 
@@ -32,14 +57,14 @@ def psq(s: str) -> str:
 
 def valid_win_target(t: str) -> bool:
     """wbadmin writes to a volume (E:) or a network share (\\\\nas\\backups); not to a plain folder."""
-    return bool(WIN_DRIVE.match(t) or WIN_SHARE.match(t))
+    return bool(WIN_DRIVE.match(t) or is_win_share(t))
 
 
 def check_path(os_family: str, p: str, what: str = "path") -> str:
     p = (p or "").strip()
     if ".." in re.split(r"[\\/]", p):
         raise UserError(f"The {what} must not contain '..'")
-    ok = WIN_PATH.match(p) if os_family == "windows" else UNIX_PATH.match(p)
+    ok = is_win_path(p) if os_family == "windows" else UNIX_PATH.match(p)
     if not ok:
         raise UserError(f"Use a full {what} such as " + (r"D:\Backups or \\nas\backups" if os_family == "windows" else "/mnt/backup"))
     return p

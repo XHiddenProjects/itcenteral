@@ -151,17 +151,19 @@ async def upload(job_id: int, name: str, request: Request, authorization: str | 
     folder.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(folder).free < 1 << 30:
         raise HTTPException(507, "The server is almost out of disk space")
-    dest = (folder / name)
-    if dest.resolve().parent != folder.resolve():
+    base = os.path.realpath(str(folder))
+    dest = os.path.realpath(os.path.join(base, name))
+    if not dest.startswith(base + os.sep):
         raise HTTPException(400, "Invalid file name")
-    part = dest.with_name(dest.name + ".part")
+    part = dest + ".part"
     size = 0
     with open(part, "wb") as fh:
         async for chunk in request.stream():
             size += len(chunk)
-            if shutil.disk_usage(folder).free < 256 << 20:
+            if shutil.disk_usage(base).free < 256 << 20:
                 fh.close()
-                part.unlink(missing_ok=True)
+                if os.path.exists(part):
+                    os.unlink(part)
                 raise HTTPException(507, "The server ran out of disk space")
             await run_in_threadpool(fh.write, chunk)
     os.replace(part, dest)

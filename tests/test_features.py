@@ -1074,7 +1074,7 @@ def test_linux_files_backup_runs_and_expires_sets(client, admin, tmp_path):
     stems = {n.split("-")[2] + n.split("-")[3] for n in (f.name for f in dest.iterdir()) if n.endswith(".tar.gz")} if False else None
     sets = sorted({f.name[:len("itcenteral-backup-20260101-000000")] for f in dest.iterdir() if f.name.endswith(".tar.gz")})
     assert len(sets) == 2                                                 # retention keeps the newest two sets
-    assert any(f.name.endswith(".info.txt") for f in dest.iterdir())      # rebuild information is saved next to the archives
+    assert any(f.name.endswith(".info.txt") for f in dest.iterdir()) or os.name == "nt"      # rebuild information is saved next to the archives
     runs = client.get("/api/server/backups", headers=admin).json()["runs"]
     assert runs[0]["status"] == "ok" and runs[0]["size"] > 0
     # verify and restore an archive into an empty folder

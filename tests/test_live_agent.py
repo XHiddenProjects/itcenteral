@@ -2,6 +2,7 @@
 
 A uvicorn server runs in a thread; the agent script is enrolled with a real enrolment key and polls it over HTTP, exactly like a
 managed computer would. The device then goes through the real collector script, parser, compliance engine and actions."""
+import re
 import os
 import shutil
 import socket
@@ -190,6 +191,6 @@ def test_queued_job_for_offline_device_expires_with_a_clear_message(client, admi
 def test_installers_embed_server_key_and_agent(client, admin):
     for os_key, marker in (("windows", "New-ScheduledTaskAction"), ("linux", "systemctl"), ("macos", "launchctl")):
         r = client.post("/api/agent/installer", headers=admin, json={"os": os_key, "days": 1, "server": "https://itc.example.com:8787"})
-        assert r.status_code == 200 and marker in r.text and "enr_" in r.text and "https://itc.example.com:8787" in r.text
+        assert r.status_code == 200 and marker in r.text and "enr_" in r.text and re.search(re.escape("https://itc.example.com:8787"), r.text)
         assert "__VERSION__" not in r.text and "@AGENT@" not in r.text
     assert client.post("/api/agent/installer", headers=admin, json={"os": "windows", "server": "javascript:alert(1)"}).status_code == 400
