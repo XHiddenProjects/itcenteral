@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- The Windows installer build failed on an unknown NSIS constant in the new uninstall code.
 - Uninstalling the desktop app on Windows left its data folder behind with no way to remove it from the uninstaller.
 
 ## [1.0.0] - 2026-12-11
