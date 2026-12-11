@@ -55,6 +55,17 @@ Dashboard and visualisers, devices and network map, vulnerabilities, compliance 
 
 Installers contain a short-lived enrolment key: share them only with computers you manage, and revoke keys on the Agents page. Mobile devices check in only while the app or page is used; they cannot be sent commands.
 
+## Uninstalling
+
+Removing ITCenteral keeps your data unless you choose otherwise, so a reinstall picks up where you left off. To remove **everything** and start from scratch:
+
+* **Windows desktop app:** uninstall it and answer **Yes** to *Also delete ALL ITCenteral data?*
+* **Linux `.deb`:** `sudo apt purge itcenteral` (`apt remove` keeps the data).
+* **macOS or AppImage:** run `ITCenteral --reset-data`, then delete the app.
+* **Server installs:** `sudo sh scripts/uninstall.sh --purge-data` (Linux/macOS) or `.\scripts\uninstall.ps1 -PurgeData` (elevated PowerShell).
+
+Agents on managed computers are removed from the **Agents** page (Uninstall) before you delete the server.
+
 ## Security model
 
 * First admin is created with a one-time token printed to the server console; roles: viewer / technician / admin.

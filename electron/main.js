@@ -13,6 +13,18 @@ let win = null;
 let origin = '';
 const setupToken = crypto.randomBytes(18).toString('base64url');
 
+/* `ITCenteral --reset-data` deletes every bit of saved data (database, keys, certificates, backups, settings) after one confirmation, so
+   the next start is a fresh install. It is the way to start from scratch on macOS and Linux AppImage, which have no uninstaller. */
+const RESET = process.argv.includes('--reset-data');
+if (RESET) {
+  app.whenReady().then(() => {
+    const dir = app.getPath('userData');
+    const r = dialog.showMessageBoxSync({ type: 'warning', buttons: ['Cancel', 'Delete everything'], defaultId: 0, cancelId: 0, message: 'Delete ALL ITCenteral data?',
+      detail: `This permanently removes the database, users, saved credentials, encryption keys, certificates, backups and settings in:\n${dir}\n\nThe next start begins from scratch. This cannot be undone.` });
+    if (r === 1) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { dialog.showErrorBox('ITCenteral', 'Could not delete everything: ' + e.message); } }
+    app.exit(0);
+  });
+} else
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 
@@ -109,7 +121,7 @@ function setupAutoUpdate() {
   check(); setInterval(check, 6 * 60 * 60 * 1000);
 }
 
-app.whenReady().then(async () => {
+if (!RESET) app.whenReady().then(async () => {
   try { createWindow(await startBackend()); setupAutoUpdate(); }
   catch (e) { dialog.showErrorBox('ITCenteral failed to start', String(e.message || e)); app.quit(); }
 });

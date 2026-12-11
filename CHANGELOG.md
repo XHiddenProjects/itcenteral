@@ -3,6 +3,20 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-11
+
+### Added
+
+- **Uninstall and start from scratch.** Every way of removing ITCenteral can now also delete **all** its data (database, users, saved credentials, encryption keys, HTTPS certificates, backups held on that computer, uploaded installers, logs and settings), so the next install is a fresh one:
+  - **Windows installer:** uninstalling asks *Also delete ALL ITCenteral data?* (default **No**). Updates never ask and never delete anything, and a silent uninstall keeps the data.
+  - **Linux `.deb`:** `apt remove` keeps the data; `apt purge` deletes it.
+  - **Any desktop build (including macOS and AppImage):** `ITCenteral --reset-data` asks once, then deletes the app's data folder.
+  - **Server installs:** `scripts/uninstall.sh` (Linux/macOS) and `scripts/uninstall.ps1` (Windows) remove the service, scheduled task and firewall rule; add `--purge-data` / `-PurgeData` to delete the data too (typing `DELETE` is required unless `--yes` / `-Yes` is given).
+
+### Fixed
+
+- Uninstalling the desktop app on Windows left its data folder behind with no way to remove it from the uninstaller.
+
 ## [1.0.0] - 2026-12-11
 
 ITCenteral moves from agentless (WinRM/SSH) to an **agent** model. Read the upgrade notes below.
@@ -382,6 +396,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[1.0.1]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.1
 [1.0.0]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.0
 [0.0.15]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.15
 [0.0.14]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.14

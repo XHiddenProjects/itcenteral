@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 1.0.0) | Yes |
+| Latest release (currently 1.0.1) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
@@ -39,6 +39,7 @@ Installers are **unsigned** unless the maintainers configure code-signing secret
 - **Mobile devices:** iOS/iPadOS use a signed-in web clip profile and Android uses the installable page; neither can receive pushed commands, so they check in only while the app or page is used. They carry the single-purpose phone enrolment token described above.
 - **Upgrading to 1.0.0:** the update runs a one-time clean-up (flag `cleanup_1_0_0`) that removes the retired WinRM/SSH connection data, the old enrolment token and old backup policy from the server, and queues a one-time clean-up job on each computer the first time its agent connects (ITCenteral's WinRM HTTPS listener, certificates, firewall rules and renewal task, and temporary files). WinRM itself is left enabled; turn it off yourself if nothing else uses it.
 - **Backups:** plans run on this server or through an agent. Archives that land on this server are sealed with a passphrase (`.itcbak`, scrypt + Fernet, chunked); Windows full-server and volume images are written by `wbadmin` straight to a dedicated drive or share and are not sealed, so protect that target. A backup holds whatever you include, up to the whole server, which can contain `vault.key`, `jwt.key` and the HTTPS key: keep backups as protected as the server. Backup management is admin-only (`server.manage`) and audited; restore targets are checked and restores need administrator/root rights on the destination. SFTP copies trust the host key on first use.
+- **Uninstall and data removal:** the data folder holds the database, `vault.key`, `jwt.key`, HTTPS keys and backups, so removing ITCenteral does **not** delete it by default. Deleting is always an explicit choice: the Windows uninstaller asks (default No, never during an update or a silent uninstall), `apt purge` deletes, `ITCenteral --reset-data` asks once, and `scripts/uninstall.sh --purge-data` / `scripts/uninstall.ps1 -PurgeData` require typing `DELETE` unless `--yes` is passed. These remove only ITCenteral's own folders; copies you made elsewhere (exported backups, SFTP copies, backup drives or shares) are not touched, and deletion is not secure erasure. Agents on managed computers are removed from the Agents page (or the installer's uninstall option), not by uninstalling the server.
 - **Privileges and software actions:** read-only views do not need elevation; actions that change a computer run through the agent as SYSTEM/root, are admin-only and written to the audit log.
 - **Firewall:** the server installers add one inbound rule for the ITCenteral port. The agent installers add only an **outbound** allow rule for that port.
 - **Certificate monitoring:** expiry is read from certificates a device presents and, through its agent, its certificate store (read-only). Renewal on Linux/macOS runs `certbot renew` and is admin-only and audited; Windows certificates are renewed by whatever issued them.
