@@ -154,10 +154,22 @@ $flags = @('-allCritical', '-systemState')
             body += "$vols = @($items)\n$flags = @()\n"
         body += r"""if (-not $vols) { throw 'No volumes to back up.' }
 Write-Output ("Backing up " + ($vols -join ', ') + " to $dest with Windows Server Backup (VSS)")
-& wbadmin.exe start backup "-backupTarget:$dest" ("-include:" + ($vols -join ',')) @flags -vssFull -quiet 2>&1 | ForEach-Object { $_ }
-if ($LASTEXITCODE -ne 0) { throw "wbadmin failed with exit code $LASTEXITCODE" }
-if ($dest.Length -le 3 -and $keep -gt 0) { & wbadmin.exe delete backup "-backupTarget:$dest" "-keepVersions:$keep" -quiet 2>&1 | ForEach-Object { $_ } }
+$ErrorActionPreference = 'Continue'   # wbadmin writes progress to stderr; that must not abort the script (Stop would turn it into an error)
+$lines = New-Object System.Collections.Generic.List[string]
+& wbadmin.exe start backup "-backupTarget:$dest" ("-include:" + ($vols -join ',')) @flags -vssFull -quiet 2>&1 | ForEach-Object { $t = "$_"; $lines.Add($t); $t }
+$rc = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+$said = ($lines -join "`n")
+$okText = $said -match '(?i)(completed successfully|successfully completed|backup completed)'
+$badText = $said -match '(?i)(backup operation .{0,40}(failed|stopped)|the backup failed|error code|access is denied|cannot find)'
+if (($rc -ne 0 -and -not $okText) -or ($rc -ne 0 -and $badText -and -not $okText)) { throw "wbadmin failed with exit code $rc. See the output above." }
+if ($rc -ne 0) { Write-Output "wbadmin returned exit code $rc but reported that the backup completed; counting it as done." }
+if ($dest.Length -le 3 -and $keep -gt 0) {   # drives keep versions; a problem trimming old ones never fails a finished backup
+  try { $ErrorActionPreference = 'Continue'; & wbadmin.exe delete backup "-backupTarget:$dest" "-keepVersions:$keep" -quiet 2>&1 | ForEach-Object { "$_" } } catch { Write-Output "Could not remove old versions: $_" }
+  $ErrorActionPreference = 'Stop'
+}
 Write-Output "ITC-RESULT size=0 name=$stem (Windows Server Backup image on $dest)"
+exit 0
 """
         return head + body
     # individual files and folders: read from a Volume Shadow Copy so open files are consistent

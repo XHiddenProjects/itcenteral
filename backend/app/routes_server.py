@@ -1,5 +1,8 @@
 """Server management API: health, uptime, backups, certificates and the multi-device terminal (all admin-only)."""
 
+import json
+import time
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -64,9 +67,22 @@ class StorageIn(BaseModel):
 
 @router.get("/backups")
 def backups(user: dict = Depends(require("admin"))):
-    runs = db.q("SELECT id,plan_id,plan_name,target,type,started,finished,status,size,files,dest,actor FROM backup_runs ORDER BY id DESC LIMIT 60")
+    runs = db.q("SELECT id,plan_id,plan_name,target,type,started,finished,status,size,files,dest,actor,pct,updated FROM backup_runs ORDER BY id DESC LIMIT 60")
     return {"plans": backups_mod.plans(), "runs": runs, "storage": backups_mod.public_storage(), "files": backups_mod.list_files(),
             "recovery": backups_mod.RECOVERY}
+
+
+@router.get("/backups/runs/{rid}")
+def run_detail(rid: int, user: dict = Depends(require("admin"))):
+    """Progress report of one backup run: state, time spent, percentage when known, the latest output, and the full log once finished."""
+    r = db.one("SELECT * FROM backup_runs WHERE id=?", (rid,))
+    if not r:
+        raise HTTPException(404, "No such backup run")
+    now = time.time()
+    r["elapsed"] = int((r["finished"] or now) - r["started"])
+    r["quiet_for"] = int(now - (r["updated"] or r["started"])) if r["status"] == "running" else 0
+    r["files"] = json.loads(r["files"] or "[]") if isinstance(r.get("files"), str) else (r.get("files") or [])
+    return r
 
 
 @router.post("/backups/plans")

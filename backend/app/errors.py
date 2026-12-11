@@ -43,7 +43,7 @@ def diagnose(e: BaseException, context: str = "") -> dict:
     logger.error("[%s] %s failed", ref, context or "operation", exc_info=(type(e), e, e.__traceback__))
     if isinstance(e, PublicError):
         return {"ref": ref, "code": "E-USER", "message": str(e),
-                "hint": "Check the device address, credential and that the management port is reachable."}
+                "hint": "If this is about a computer, check on the Agents page that its agent is online."}
     if isinstance(e, (json.JSONDecodeError, AttributeError, KeyError, IndexError, TypeError, UnicodeError)):
         return {"ref": ref, "code": "E-PARSE", "message": "The host answered, but its data could not be understood.",
                 "hint": "The target may have an unusual shell or locale. Open Settings > Logs and search for this reference."}

@@ -109,6 +109,15 @@ async def result(job_id: int, request: Request, rc: int = 1, authorization: str 
     return PlainTextResponse("ok" if ok else "ignored")
 
 
+@router.post("/beat/{job_id}")
+async def beat(job_id: int, request: Request, authorization: str | None = Header(None)):
+    """Sent every 15 s by an agent that is running a job, with the end of the output so far."""
+    d = await run_in_threadpool(_auth, request, authorization)
+    body = await _text(request)
+    ok = await run_in_threadpool(agent.beat, job_id, d["id"], body)
+    return PlainTextResponse("ok" if ok else "stop")
+
+
 @router.get("/update/{os_key}")
 def update(os_key: str, request: Request, authorization: str | None = Header(None)):
     _auth(request, authorization)

@@ -188,20 +188,47 @@ def finish(job_id: int, device_id: int, rc: int, body: str) -> bool:
     return bool(cur.rowcount)
 
 
-def wait_for(job_id: int, timeout: float) -> dict:
-    """Block until the job finishes. A job that is never picked up is expired; one that runs too long is failed."""
-    end = time.time() + timeout
+STALL_AFTER = 150             # seconds without a sign of life from an agent that is running a job
+
+
+def beat(job_id: int, device_id: int, tail: str) -> bool:
+    """The agent says it is still running the job and sends the end of the output so far."""
+    cur = db.conn().execute("UPDATE agent_jobs SET beat=?, tail=? WHERE id=? AND device_id=? AND status='sent'", (time.time(), tail[-6000:], job_id, device_id))
+    return bool(cur.rowcount)
+
+
+def _expire(job_id: int) -> dict:
+    db.run("UPDATE agent_jobs SET status='expired', finished=? WHERE id=? AND status IN ('queued','sent')", (time.time(), job_id))
+    return db.one("SELECT * FROM agent_jobs WHERE id=?", (job_id,))
+
+
+def wait_for(job_id: int, timeout: float = 0, on_progress=None) -> dict:
+    """Block until the job finishes. A job nobody picks up in time expires. A running job is only given up on when its agent has
+    been silent for STALL_AFTER seconds (agents report in every 15 s while they work), so long jobs such as backups are fine."""
+    last_tail = None
     while True:
         j = db.one("SELECT * FROM agent_jobs WHERE id=?", (job_id,))
         if not j:
             raise AgentError("The job disappeared")
-        if j["status"] in ("done", "failed"):
+        if j["status"] in ("done", "failed", "expired"):
             return j
-        if j["status"] == "expired":
-            return j
-        if time.time() > end:
-            db.run("UPDATE agent_jobs SET status='expired', finished=? WHERE id=? AND status IN ('queued','sent')", (time.time(), job_id))
-            return db.one("SELECT * FROM agent_jobs WHERE id=?", (job_id,))
+        now = time.time()
+        if j["status"] == "queued":
+            if now > j["expires"] + 2:
+                return _expire(job_id)
+        else:
+            if j.get("tail") != last_tail and on_progress:
+                last_tail = j.get("tail")
+                try:
+                    on_progress(last_tail or "")
+                except Exception:  # noqa: BLE001 - progress is best effort
+                    pass
+            if j.get("beat"):
+                stalled = now - j["beat"] > STALL_AFTER
+            else:   # an agent that has not reported in: fall back to the job's own time limit
+                stalled = now > (j.get("started") or now) + int(j["timeout"] or 300) + 90
+            if stalled:
+                return _expire(job_id)
         time.sleep(0.4)
 
 
@@ -216,7 +243,7 @@ def online(d: dict) -> bool:
     return bool(d.get("agent_seen")) and time.time() - d["agent_seen"] < ONLINE_WITHIN
 
 
-def run(device: dict, script: str, timeout: int = 120, actor: str = "system", queue: bool = False, wait: bool = True) -> Result:
+def run(device: dict, script: str, timeout: int = 120, actor: str = "system", queue: bool = False, wait: bool = True, progress=None) -> Result:
     """Run a script on a device through its agent. Interactive callers fail fast when the agent is offline;
     queue=True lets the job wait (up to a day) for an offline device, with wait=False returning at once."""
     d = db.one("SELECT * FROM devices WHERE id=?", (device["id"],)) or device
@@ -227,10 +254,11 @@ def run(device: dict, script: str, timeout: int = 120, actor: str = "system", qu
     jid = enqueue(d["id"], "script", script, timeout, actor, ttl=86400 if queue else 0)
     if not wait:
         return Result(0, f"queued job {jid}")
-    j = wait_for(jid, timeout + (86400 if queue else PICKUP_WITHIN) + 20)
+    j = wait_for(jid, on_progress=progress)
     if j["status"] == "expired":
         if j["started"]:
-            raise AgentError(f"The agent on {d['name']} stopped responding while the job was running.")
+            quiet = int(time.time() - (j.get("beat") or j["started"]))
+            raise AgentError(f"The agent on {d['name']} went silent while the job was running (nothing heard for {quiet} s). The computer may have restarted or lost its network connection; the job was not finished.")
         raise AgentError(f"The agent on {d['name']} did not pick up the job (last seen {age(d.get('agent_seen'))}).")
     return Result(j["rc"] if j["rc"] is not None else 1, j["out"] or "", j["err"] or "")
 

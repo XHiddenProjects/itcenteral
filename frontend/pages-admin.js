@@ -170,7 +170,7 @@ async function paintNetwork(el = $('#view')) {
   const p = $('#nw-pane');
   if (NT === 'discovery') {
     const rows = await api('/network/assets');
-    p.innerHTML = `<div class="toolbar"><input id="cidr" placeholder="192.168.1.0/24" style="min-width:220px" aria-label="CIDR range" data-v="cidr">${OD.can('technician') ? btn('Discover hosts', 'nw-discover', { icon: 'play', cls: 'primary' }) : ''}<span class="muted">Agentless TCP probe of common management ports; private ranges only. Turn on live discovery in Settings to add hosts automatically.</span></div>
+    p.innerHTML = `<div class="toolbar"><input id="cidr" placeholder="192.168.1.0/24" style="min-width:220px" aria-label="CIDR range" data-v="cidr">${OD.can('technician') ? btn('Discover hosts', 'nw-discover', { icon: 'play', cls: 'primary' }) : ''}<span class="muted">TCP probe of common management ports; private ranges only. Turn on live discovery in Settings to keep looking.</span></div>
     <div class="card">${table([{ h: 'Address', f: r => `<b class="mono">${esc(r.address)}</b>` }, { h: 'Name', f: r => esc(r.hostname || '—') }, { h: 'MAC', f: r => `<span class="mono">${esc(r.mac || '—')}</span>${r.vendor ? `<div class="muted">${esc(r.vendor)}</div>` : ''}` }, { h: 'OS guess', f: r => esc(r.os_guess) },
       { h: 'Open ports', f: r => r.ports.map(x => `<span class="tag mono">${x}</span>`).join('') }, { h: 'SNMP', f: r => r.snmp.sysName ? `${esc(r.snmp.sysName)}<div class="muted">${esc((r.snmp.sysDescr || '').slice(0, 70))}</div>` : '—' },
       { h: 'Managed', f: r => r.device_id ? `<a href="/devices/${r.device_id}">${esc(r.device_name)}</a>` : badge('unmanaged', 'unknown') },

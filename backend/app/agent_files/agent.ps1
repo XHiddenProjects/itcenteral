@@ -63,6 +63,17 @@ function Uninstall-Agent {
     exit 0
 }
 
+function Send-Beat($id, $outFile) {
+    try {
+        $tail = ''
+        if (Test-Path $outFile) {
+            $fs = [IO.File]::Open($outFile, 'Open', 'Read', 'ReadWrite')
+            try { $n = [Math]::Min($fs.Length, 4000); $fs.Seek(-$n, 'End') | Out-Null; $buf = New-Object byte[] $n; $r = $fs.Read($buf, 0, $n); $tail = [Text.Encoding]::UTF8.GetString($buf, 0, $r) } finally { $fs.Dispose() }
+        }
+        Send 'POST' "$Api/beat/$id" $tail 10 | Out-Null
+    } catch {}
+}
+
 function Invoke-Job($id, $to, $payload) {
     $tmp = Join-Path $env:TEMP ("itc-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -73,12 +84,23 @@ function Invoke-Job($id, $to, $payload) {
         $env:ITC_SERVER = $cfg.server; $env:ITC_TOKEN = $cfg.token; $env:ITC_PIN = [string]$cfg.pin; $env:ITC_JOB = [string]$id
         $p = Start-Process powershell.exe -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$tmp\job.ps1" `
             -RedirectStandardOutput "$tmp\out.txt" -RedirectStandardError "$tmp\err.txt" -PassThru -WindowStyle Hidden
-        if ($p.WaitForExit([int]$to * 1000)) { $p.WaitForExit(); $rc = $p.ExitCode } else { try { & taskkill.exe /PID $p.Id /T /F | Out-Null } catch {}; $rc = 124 }
+        $null = $p.Handle   # keeps the exit code readable once the process has ended
+        $deadline = (Get-Date).AddSeconds([int]$to); $done = $false
+        while (-not $done) {
+            $left = [int]($deadline - (Get-Date)).TotalMilliseconds
+            if ($left -le 0) { break }
+            $done = $p.WaitForExit([Math]::Min(15000, $left))
+            if (-not $done) { Send-Beat $id "$tmp\out.txt" }   # tell the server this job is still running
+        }
+        if ($done) { $p.WaitForExit(); $rc = $p.ExitCode; if ($null -eq $rc) { $rc = 1 } } else { try { & taskkill.exe /PID $p.Id /T /F | Out-Null } catch {}; $rc = 124 }
         $out = if (Test-Path "$tmp\out.txt") { [IO.File]::ReadAllText("$tmp\out.txt") } else { '' }
         $err = if (Test-Path "$tmp\err.txt") { [IO.File]::ReadAllText("$tmp\err.txt") } else { '' }
         if ($out.Length -gt 1000000) { $out = $out.Substring($out.Length - 1000000) }
         if ($err.Length -gt 200000) { $err = $err.Substring($err.Length - 200000) }
-        Send 'POST' "$Api/result/${id}?rc=$rc" ($out + "`n-----ITC-STDERR-----`n" + $err) 120 | Out-Null
+        $sent = $false
+        foreach ($try in 1..4) {   # a lost result would make a finished job look failed, so retry
+            try { Send 'POST' "$Api/result/${id}?rc=$rc" ($out + "`n-----ITC-STDERR-----`n" + $err) 120 | Out-Null; $sent = $true; break } catch { Start-Sleep -Seconds (5 * $try) }
+        }
     } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
 }
 

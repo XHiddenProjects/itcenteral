@@ -86,16 +86,23 @@ run_job() {   # $1 = job id, $2 = timeout seconds
   pid=$!
   ( sleep "$2"; touch "$TMP/timedout"; kill -9 "$pid" 2>/dev/null ) >/dev/null 2>&1 &
   wd=$!
+  while kill -0 "$pid" 2>/dev/null; do   # tell the server every 15 s that the job is still running
+    i=0; while [ "$i" -lt 15 ] && kill -0 "$pid" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    kill -0 "$pid" 2>/dev/null && tail -c 4000 "$TMP/out" 2>/dev/null | $CURL -m 10 -o /dev/null -X POST -H "Authorization: Bearer $ITC_TOKEN" --data-binary @- "$API/beat/$1" >/dev/null 2>&1
+  done
   wait "$pid"; rc=$?
   kill "$wd" 2>/dev/null
   [ -e "$TMP/timedout" ] && { rc=124; rm -f "$TMP/timedout"; }
-  { tail -c 1000000 "$TMP/out"; printf '\n-----ITC-STDERR-----\n'; tail -c 200000 "$TMP/err"; } |
-    $CURL -m 120 -o /dev/null -X POST -H "Authorization: Bearer $ITC_TOKEN" --data-binary @- "$API/result/$1?rc=$rc"
+  { tail -c 1000000 "$TMP/out"; printf '\n-----ITC-STDERR-----\n'; tail -c 200000 "$TMP/err"; } > "$TMP/result"
+  for t in 1 2 3 4; do   # a lost result would make a finished job look failed, so retry
+    $CURL -m 120 -f -o /dev/null -X POST -H "Authorization: Bearer $ITC_TOKEN" --data-binary @"$TMP/result" "$API/result/$1?rc=$rc" && break
+    sleep $((t * 5))
+  done
 }
 
 fails=0
 while :; do
-  rm -f "$TMP/job" "$TMP/out" "$TMP/err"
+  rm -f "$TMP/job" "$TMP/out" "$TMP/err" "$TMP/result"
   status | $CURL -m 50 -o "$TMP/job" -w '%{http_code}' -H "Authorization: Bearer $ITC_TOKEN" -H "X-Agent-Version: $AGENT_VERSION" --data-binary @- "$API/poll?wait=20" >"$TMP/code" 2>/dev/null &
   cpid=$!; wait "$cpid"; cpid=; code=$(cat "$TMP/code" 2>/dev/null)
   case "$code" in

@@ -41,12 +41,13 @@ const when = p => p.days.length ? p.days.map(d => DAYN[d]).join(' ') + ' at ' + 
 async function backups(p) {
   const b = BK = await api('/server/backups'), st = b.storage, r = st.remote;
   CREDS = (await api('/credentials').catch(() => [])).filter(c => c.kind === 'ssh_password' || c.kind === 'ssh_key');
+  const runningOf = pid => (BK.runs || []).find(r => r.plan_id === pid && r.status === 'running');
   const run = x => x.status === 'ok' ? badge('ok', 'ok') : x.status === 'running' ? badge('running', 'info') : badge(x.status, 'critical');
   p.innerHTML = `${card('Backup plans', `<p class="hint">Back up <b>this server</b> or any computer that has the agent. <b>Entire server</b> works like Windows Server Backup (all volumes, system state, bare-metal recovery); <b>Volumes</b> and <b>Files &amp; folders</b> back up part of it. Run them on chosen weekdays at a set time, every few hours, or just once with Run now.</p>` +
     table([{ h: 'Plan', f: x => `<b>${esc(x.name)}</b>${x.enabled ? '' : ' ' + badge('paused')}` }, { h: 'Computer', f: x => esc(x.target) }, { h: 'What', f: x => TYPEN[x.type] + (x.items.length ? `<div class="muted">${x.items.map(esc).join(', ')}</div>` : '') },
       { h: 'Goes to', f: x => `${DESTN[x.dest_kind]}${x.dest ? ` <code>${esc(x.dest)}</code>` : ''}${x.sftp ? ' + SFTP' : ''}` }, { h: 'When', f: x => esc(when(x)) },
-      { h: 'Last run', f: x => x.last_run ? `${fmt.ago(x.last_run)} ${x.last_status ? badge(x.last_status === 'ok' ? 'ok' : 'failed', x.last_status === 'ok' ? 'ok' : 'critical') : ''}` : 'never' },
-      { h: '', cls: 'right nowrap', f: x => btn('Run now', 'sv-plan-run', { id: x.id, cls: 'sm' }) + ' ' + btn('Edit', 'sv-plan-edit', { id: x.id, cls: 'sm' }) + ' ' + btn('', 'sv-plan-del', { id: x.id, icon: 'trash', cls: 'sm', label: 'Delete plan' }) }], b.plans,
+      { h: 'Last run', f: x => runningOf(x.id) ? badge('running…', 'running') + ' ' + (runningOf(x.id).pct != null ? Math.round(runningOf(x.id).pct) + '%' : '') : x.last_run ? `${fmt.ago(x.last_run)} ${x.last_status ? (x.last_status.startsWith('ok') ? badge('ok', 'ok') : badge('failed', 'critical')) : ''}${x.last_status ? ` <span class="muted" title="${esc(x.last_status)}">${esc(x.last_status.replace(/^(ok|failed): ?/, '').slice(0, 60))}</span>` : ''}` : 'never' },
+      { h: '', cls: 'right nowrap', f: x => (runningOf(x.id) ? btn('Progress', 'sv-run-progress', { id: runningOf(x.id).id, cls: 'sm primary' }) : btn('Run now', 'sv-plan-run', { id: x.id, cls: 'sm' })) + ' ' + btn('Edit', 'sv-plan-edit', { id: x.id, cls: 'sm' }) + ' ' + btn('', 'sv-plan-del', { id: x.id, icon: 'trash', cls: 'sm', label: 'Delete plan' }) }], b.plans,
       { empty: 'No backup plans yet.' }) + `<div class="gap">${btn('New backup plan', 'sv-plan-edit', { cls: 'primary', id: 0 })}${btn('Recovery guide', 'sv-recovery')}</div>`)}
   ${card('Backup storage', `<form id="bk-form" class="stack">
     ${field('Passphrase to seal backups held on this server', 'passphrase', { type: 'password', ph: st.passphrase_set ? '•••••••• (set — leave empty to keep)' : 'at least 8 characters', hint: 'Archives that land on this server are encrypted (.itcbak). Windows full-server images go straight to the disk or share and are not sealed.' })}
@@ -59,7 +60,7 @@ async function backups(p) {
     { h: '', cls: 'right nowrap', f: x => x.kind === 'info' ? btn('Download', 'sv-f-dl', { id: x.folder + '|' + x.name, cls: 'sm' }) + ' ' + btn('', 'sv-f-del', { id: x.folder + '|' + x.name, icon: 'trash', cls: 'sm', label: 'Delete' }) :
       btn('Verify', 'sv-f-verify', { id: x.folder + '|' + x.name, cls: 'sm' }) + ' ' + btn('Restore…', 'sv-f-restore', { id: x.folder + '|' + x.name, cls: 'sm' }) + ' ' + btn('Download', 'sv-f-dl', { id: x.folder + '|' + x.name, cls: 'sm' }) + ' ' + btn('', 'sv-f-del', { id: x.folder + '|' + x.name, icon: 'trash', cls: 'sm', label: 'Delete' }) }], b.files,
     { empty: 'Nothing is stored on this server. Plans that send backups to the ITCenteral server appear here.' }) + `<div class="gap">${btn('Restore a backup stored on a computer…', 'sv-dev-restore', { cls: 'sm' })}</div>`)}
-  ${card('Recent runs', table([{ h: 'Plan', f: x => esc(x.plan_name) }, { h: 'Computer', f: x => esc(x.target) }, { h: 'Started', f: x => fmt.date(x.started) }, { h: 'Result', f: x => run(x) }, { h: 'Size', f: x => bytes(x.size) }, { h: 'Details', f: x => `<span class="muted">${esc((x.dest || '').slice(0, 120))}</span>` }], b.runs, { empty: 'No backups have run yet.' }))}`;
+  ${card('Recent runs', table([{ h: 'Plan', f: x => esc(x.plan_name) }, { h: 'Computer', f: x => esc(x.target) }, { h: 'Started', f: x => fmt.date(x.started) }, { h: 'Result', f: x => run(x) }, { h: 'Size', f: x => bytes(x.size) }, { h: 'Details', f: x => `<span class="muted">${esc((x.dest || '').slice(0, 120))}</span>` }, { h: '', cls: 'right', f: x => btn(x.status === 'running' ? 'Progress' : 'Report', 'sv-run-progress', { id: x.id, cls: 'sm' }) }], b.runs, { empty: 'No backups have run yet.' }))}`;
 }
 let CREDS = [];
 const rd = (f, n) => f.elements[n];
@@ -88,6 +89,28 @@ function planModal(plan) {
       try { await api(isNew ? '/server/backups/plans' : '/server/backups/plans/' + p.id, { method: isNew ? 'POST' : 'PUT', body }); OD.toast('Backup plan saved', 'ok'); pane(); } catch (e) { OD.toast(e.message, 'err'); return false; } } });
   const sync = () => { const t = m.el.querySelector('[name=type]:checked').value; $('#pl-items', m.el).hidden = t === 'full'; };
   m.el.addEventListener('change', sync); sync();
+}
+const elapsed = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : s + ' s';
+function progressModal(runId) {
+  const m = OD.modal({ title: 'Backup progress', wide: true, footer: false, body: '<div id="bp-body" class="muted">Loading…</div>' });
+  let stopped = false, last = '';
+  const draw = r => {
+    const run = r.status === 'running', pct = r.pct;
+    const bar = run ? `<div class="bk-bar${pct == null ? ' indet' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" ${pct != null ? `aria-valuenow="${Math.round(pct)}"` : 'aria-label="Working, percentage unknown"'}><span style="${pct != null ? `width:${pct}%` : ''}"></span></div>` : '';
+    const state = run ? (r.quiet_for > 120 ? badge('no news for ' + elapsed(r.quiet_for), 'partial') : badge('working', 'running')) : r.status === 'ok' ? badge('completed', 'ok') : badge('failed', 'critical');
+    return `<div class="stack"><div class="gap">${state} <b>${esc(r.plan_name)}</b> <span class="muted">on ${esc(r.target)}</span></div>
+      <div class="muted">Started ${fmt.date(r.started)} · ${run ? 'running for' : 'took'} ${elapsed(r.elapsed)}${pct != null ? ` · ${Math.round(pct)}% complete` : run ? ' · percentage not reported by the backup tool' : ''}${r.size ? ' · ' + bytes(r.size) : ''}</div>${bar}
+      ${run ? `<div class="hint">${r.quiet_for > 120 ? 'The backup has printed nothing for a while. Large images can be quiet for long stretches, so give it time; if the computer went offline this ends by itself.' : 'The latest output is shown below and refreshes every few seconds. You can close this and come back with the Progress button.'}</div>` : ''}
+      <div class="hint">${run ? 'Latest output' : 'Report'}</div><pre class="out" style="max-height:320px;overflow:auto">${esc((run ? r.progress : (r.detail || r.progress)) || 'No output yet.')}</pre></div>`;
+  };
+  const tick = async () => {
+    if (stopped || !document.body.contains(m.el)) { stopped = true; return; }
+    try { const r = await api('/server/backups/runs/' + runId); $('#bp-body', m.el).innerHTML = draw(r);
+      if (r.status !== 'running') { stopped = true; if (last === 'running') pane(); last = r.status; return; } last = 'running';
+    } catch (e) { $('#bp-body', m.el).innerHTML = `<div class="banner warn">${esc(e.message)}</div>`; stopped = true; return; }
+    setTimeout(tick, 2500);
+  };
+  tick();
 }
 const fileKey = el => { const [folder, name] = el.dataset.id.split('|'); return { folder, name }; };
 const pickTarget = (title, onGo) => { const devs = (BK._devs || []).filter(d => d.agent && d.agent.installed);
@@ -142,7 +165,10 @@ Object.assign(OD.acts, {
   'sv-prune': () => OD.confirm('Delete audit entries older than a year, hook logs older than 30 days, tasks older than 90 days and uptime history older than 400 days?', async () => { const r = await api('/server/prune', { method: 'POST' }); OD.toast('Removed ' + Object.values(r).reduce((a, b) => a + b, 0) + ' old records', 'ok'); pane(); }, { ok: 'Delete', title: 'Delete old records' }),
   'sv-plan-edit': async el => { BK._devs = await api('/devices'); const id = +el.dataset.id; planModal(id ? BK.plans.find(x => x.id === id) : null); },
   'sv-plan-del': el => OD.confirm('Delete this backup plan? Backups already made are kept.', async () => { await api('/server/backups/plans/' + el.dataset.id, { method: 'DELETE' }); pane(); }, { ok: 'Delete' }),
-  'sv-plan-run': async el => { el.disabled = true; try { const r = await api(`/server/backups/plans/${el.dataset.id}/run`, { method: 'POST' }); await OD.watchTask(r.task_id, 'Backup'); pane(); } catch (e) { OD.toast(e.message, 'err'); el.disabled = false; } },
+  'sv-plan-run': async el => { el.disabled = true; try { const pid = +el.dataset.id; await api(`/server/backups/plans/${pid}/run`, { method: 'POST' });
+      OD.toast('Backup started', 'ok'); await new Promise(r => setTimeout(r, 1200)); const b = await api('/server/backups'); BK = b; const r = b.runs.find(x => x.plan_id === pid && x.status === 'running') || b.runs.find(x => x.plan_id === pid);
+      pane(); if (r) progressModal(r.id); } catch (e) { OD.toast(e.message, 'err'); el.disabled = false; } },
+  'sv-run-progress': el => progressModal(+el.dataset.id),
   'sv-bk-save': async () => { const f = $('#bk-form'); try { await api('/server/backups/storage', { method: 'PUT', body: { passphrase: rd(f, 'passphrase').value, remote: { host: rd(f, 'r_host').value.trim(), port: +rd(f, 'r_port').value || 22, path: rd(f, 'r_path').value.trim(), credential_id: +rd(f, 'r_cred').value || null } } }); OD.toast('Backup storage saved', 'ok'); pane(); } catch (e) { OD.toast(e.message, 'err'); } },
   'sv-bk-remote': async () => { const box = $('#bk-remote'); try { const r = await api('/server/backups/remote'); box.innerHTML = table([{ h: 'File on the SFTP server', f: x => `<code>${esc(x.name)}</code>` }, { h: 'Size', f: x => bytes(x.size) }], r.items, { empty: 'Nothing there yet.' }); } catch (e) { box.innerHTML = `<div class="banner warn">${esc(e.message)}</div>`; } },
   'sv-f-dl': el => { const k = fileKey(el); OD.download(`/server/backups/file?folder=${encodeURIComponent(k.folder)}&name=${encodeURIComponent(k.name)}`, k.name); },

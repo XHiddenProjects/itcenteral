@@ -194,3 +194,26 @@ def test_installers_embed_server_key_and_agent(client, admin):
         assert r.status_code == 200 and marker in r.text and "enr_" in r.text and re.search(re.escape("https://itc.example.com:8787"), r.text)
         assert "__VERSION__" not in r.text and "@AGENT@" not in r.text
     assert client.post("/api/agent/installer", headers=admin, json={"os": "windows", "server": "javascript:alert(1)"}).status_code == 400
+
+
+def test_long_job_reports_progress_and_is_not_given_up_on(client, admin, device_id):
+    """An agent that is busy with a long job keeps reporting in, so the job is neither failed early nor lost; its output so far is visible."""
+    import threading
+    from app import agent, db
+    d = db.one("SELECT * FROM devices WHERE id=?", (device_id,))
+    seen = []
+    res = {}
+    t = threading.Thread(target=lambda: res.update(r=agent.run(d, "echo step-one 42%; sleep 20; echo step-two", timeout=120, queue=True, progress=seen.append)))
+    t.start(); t.join(90)
+    assert not t.is_alive() and res["r"].rc == 0 and "step-two" in res["r"].out
+    assert any("step-one" in x for x in seen), seen             # the heartbeat carried the output so far
+
+
+def test_silent_agent_job_is_expired_with_a_clear_reason(client, admin, device_id):
+    import time
+    from app import agent, db
+    d = db.one("SELECT * FROM devices WHERE id=?", (device_id,))
+    jid = db.insert("agent_jobs", device_id=d["id"], kind="script", payload="", status="sent", created=time.time() - 400, started=time.time() - 400,
+                    timeout=60, actor="t", expires=time.time() - 300, beat=time.time() - agent.STALL_AFTER - 5)
+    j = agent.wait_for(jid)
+    assert j["status"] == "expired"

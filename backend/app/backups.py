@@ -225,6 +225,9 @@ def due(p: dict, now: float | None = None) -> bool:
 
 def tick() -> None:
     from . import ops
+    for r in db.q("SELECT id,plan_id FROM backup_runs WHERE status='running'"):   # a run nobody is working on (server restarted) is not still running
+        if r["plan_id"] not in _running:
+            db.update("backup_runs", r["id"], status="failed", finished=time.time(), detail="Interrupted: the server stopped or restarted while this backup was running.")
     for p in plans():
         if p["id"] in _running or not due(p):
             continue
@@ -267,15 +270,49 @@ def _tar_names(text: str) -> list[tuple[str, int]]:
     return [(m.group(2).strip(), int(m.group(1))) for m in _RESULT.finditer(text)]
 
 
+class _Progress:
+    """Keeps the last lines of a running backup in its run record (and a percentage when the tool prints one), so the UI can show it."""
+    def __init__(self, run_id: int):
+        self.run_id, self.lines, self.last, self.pct = run_id, [], 0.0, None
+
+    def _save(self, force: bool = False) -> None:
+        now = time.time()
+        if force or now - self.last >= 1.5:
+            self.last = now
+            db.update("backup_runs", self.run_id, progress="\n".join(self.lines)[-4000:], pct=self.pct, updated=now)
+
+    def add(self, line: str) -> None:
+        line = (line or "").strip()
+        if not line:
+            return
+        self.lines = (self.lines + [line])[-60:]
+        m = re.findall(r"(\d{1,3})\s?%", line)
+        if m and 0 <= int(m[-1]) <= 100:
+            self.pct = float(m[-1])
+        self._save()
+
+    def replace(self, tail: str) -> None:
+        self.lines = [x.strip() for x in tail.splitlines() if x.strip()][-60:]
+        m = re.findall(r"(\d{1,3})\s?%", tail)
+        if m and 0 <= int(m[-1]) <= 100:
+            self.pct = float(m[-1])
+        self._save(True)
+
+
 def run_plan(pid: int, actor: str = "schedule", log=None) -> dict:
-    log = log or (lambda m: None)
+    base_log = log or (lambda m: None)
     p = get_plan(pid)
     if pid in _running:
         raise UserError("This plan is already running")
     _running.add(pid)
     started = time.time()
     run_id = db.insert("backup_runs", plan_id=pid, device_id=p["device_id"], plan_name=p["name"], target=p["target"], type=p["type"],
-                       started=started, status="running", actor=actor)
+                       started=started, status="running", actor=actor, updated=started, progress="Starting...")
+    prog = _Progress(run_id)
+
+    def log(m):
+        base_log(m)
+        prog.add(m)
     try:
         items, dest = bkscripts.validate(p["os_family"], p["type"], p["items"], p["dest_kind"], p["dest"])
         script = bkscripts.backup_script(p["os_family"], p["type"], items, p["dest_kind"], dest, p["keep_last"], p["keep_days"])
@@ -284,7 +321,7 @@ def run_plan(pid: int, actor: str = "schedule", log=None) -> dict:
             if not dev:
                 raise UserError("The computer was deleted")
             log(f"Queued for {dev['name']}; it starts as soon as the agent is online")
-            r = agent.run(dev, script, timeout=12 * 3600, actor=actor, queue=True)
+            r = agent.run(dev, script, timeout=12 * 3600, actor=actor, queue=True, progress=prog.replace)
             rc, text = r.rc, (r.out + ("\n" + r.err if r.err else ""))
         else:
             if p["type"] == "full" and not osbackup.is_elevated():
@@ -312,7 +349,7 @@ def run_plan(pid: int, actor: str = "schedule", log=None) -> dict:
         status = f"{len(files)} archive(s), {size // 1024} KB" + (f"; {note}" if note else "") if files else (text.strip().splitlines()[-1][:200] if text.strip() else "done")
         ok = "FAILED" not in note
         db.update("backup_runs", run_id, finished=time.time(), status="ok" if ok else "failed", size=size, files=json.dumps([n for n, _ in files]),
-                  dest=(dest or "this server"), detail=text[-4000:])
+                  dest=(dest or "this server"), detail=text[-6000:], pct=100.0 if ok else prog.pct, updated=time.time(), progress=("Finished: " + status)[-4000:])
         db.update("backup_plans", pid, last_run=time.time(), last_status=("ok: " if ok else "failed: ") + status)
         db.audit(actor, "backup_run", p["name"], status)
         if not ok:
@@ -322,7 +359,7 @@ def run_plan(pid: int, actor: str = "schedule", log=None) -> dict:
         msg = str(e)[:300] if isinstance(e, PublicError) else "details are in the server log"
         if not isinstance(e, PublicError):
             logger.exception("backup plan %s failed", pid)
-        db.update("backup_runs", run_id, finished=time.time(), status="failed", detail=msg)
+        db.update("backup_runs", run_id, finished=time.time(), status="failed", detail=(msg + "\n\n" + "\n".join(prog.lines))[-6000:], updated=time.time())
         db.update("backup_plans", pid, last_run=time.time(), last_status="failed: " + msg)
         hooks.emit("backup.failed", {"error": msg, "plan": p["name"]})
         if isinstance(e, PublicError):

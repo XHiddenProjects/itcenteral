@@ -1121,3 +1121,26 @@ def test_uptime_forgets_deleted_monitors(client, admin):
     assert not any(r["name"] == "Web server" for r in client.get("/api/server/uptime", headers=admin).json()["items"])
     assert not db.one("SELECT 1 FROM uptime_log WHERE kind='monitor' AND ref=?", (mid,))
 
+
+
+def test_backup_run_has_a_progress_report(client, admin, tmp_path):
+    import shutil
+    if os.name == "nt" or shutil.which("bash") is None or shutil.which("tar") is None:
+        import pytest; pytest.skip("Linux/macOS backup script")
+    src = tmp_path / "p"; src.mkdir(); (src / "a.txt").write_text("a")
+    pid = _plan(client, admin, items=[str(src)], dest=str(tmp_path / "pd"), keep_last=2).json()["id"]
+    from app import backups
+    backups.run_plan(pid, "pytest")
+    runs = client.get("/api/server/backups", headers=admin).json()["runs"]
+    r = next(x for x in runs if x["plan_id"] == pid)
+    assert r["status"] == "ok"
+    d = client.get(f"/api/server/backups/runs/{r['id']}", headers=admin).json()
+    assert d["status"] == "ok" and d["pct"] == 100 and d["elapsed"] >= 0 and "Finished" in d["progress"]
+    assert client.get("/api/server/backups/runs/999999", headers=admin).status_code == 404
+
+
+def test_windows_backup_script_judges_success_by_wbadmin_result():
+    from app import bkscripts
+    s = bkscripts.backup_script("windows", "full", [], "local", "E:", 3, 0)
+    assert "$ErrorActionPreference = 'Continue'" in s and "completed successfully" in s     # stderr progress cannot abort it, a reported success counts
+    assert s.rstrip().endswith("exit 0") and "Could not remove old versions" in s            # trimming old versions never fails a finished backup

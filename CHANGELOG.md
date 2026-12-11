@@ -3,6 +3,20 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-11
+
+### Added
+
+- **Backup progress.** A running backup now has a **Progress** button (in the plan row and the runs list) that opens a live report: state, time running, percentage when the backup tool reports one, an activity bar, and the latest output, refreshing every few seconds. Finished runs have a **Report** button with the full log. Starting a backup opens the progress view straight away. Runs interrupted by a server restart are marked failed instead of staying "running".
+- Agents send a **heartbeat** every 15 seconds while a job runs, carrying the latest output, so long jobs (backups, scans) show real progress.
+
+### Fixed
+
+- **"The agent … stopped responding while the job was running"** during scans and other jobs. The server gave up on any job that outlasted a fixed time even though the agent was alive. It now gives up only when the agent has been silent for 2½ minutes, agents retry delivering a result up to four times, the Windows agent no longer loses the exit code of a finished job, and the message now says how long the agent was silent.
+- **Backups shown as "failed" after they succeeded.** The plans table compared the stored status (`ok: 1 archive…`) with exactly `ok`, so every successful run looked failed; it now shows the real result and a short summary. On Windows, `wbadmin` progress messages on stderr could abort the script, a problem trimming old versions could fail a finished backup, and the result was judged only by the exit code; it is now judged by the exit code and `wbadmin`'s own completion message, and old-version trimming can no longer fail a backup.
+- Error hints no longer tell you to check "credentials and the management port" (left over from the agentless version).
+- Network page text still described agentless discovery.
+
 ## [1.0.1] - 2026-12-11
 
 ### Added
@@ -397,6 +411,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[1.0.2]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.2
 [1.0.1]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.1
 [1.0.0]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.0
 [0.0.15]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.15

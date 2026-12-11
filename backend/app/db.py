@@ -143,7 +143,8 @@ MIGRATIONS = [
     ("devices", "last_error", "TEXT"), ("devices", "last_error_at", "REAL"), ("devices", "mobile_token", "TEXT"),
     ("devices", "managed_by", "TEXT DEFAULT 'manual'"), ("devices", "mac", "TEXT"), ("workflow_runs", "steps_state", "TEXT DEFAULT '[]'"),
     ("tasks", "device_id", "INTEGER"), ("devices", "cert_expiry", "REAL"), ("net_assets", "vendor", "TEXT DEFAULT ''"), ("devices", "cert_checked", "REAL"), ("devices", "cert_info", "TEXT"), ("workflows", "schedule_days", "TEXT DEFAULT ''"), ("workflows", "schedule_time", "TEXT DEFAULT ''"),
-    ("devices", "agent_token_hash", "TEXT"), ("devices", "agent_uid", "TEXT"), ("devices", "agent_version", "TEXT"), ("devices", "agent_seen", "REAL"), ("devices", "cleanup_done", "INTEGER"), ("agent_jobs", "file", "TEXT"),
+    ("devices", "agent_token_hash", "TEXT"), ("devices", "agent_uid", "TEXT"), ("devices", "agent_version", "TEXT"), ("devices", "agent_seen", "REAL"), ("devices", "cleanup_done", "INTEGER"), ("agent_jobs", "file", "TEXT"), ("agent_jobs", "beat", "REAL"), ("agent_jobs", "tail", "TEXT"),
+    ("backup_runs", "progress", "TEXT"), ("backup_runs", "pct", "REAL"), ("backup_runs", "updated", "REAL"),
     ("doc_spaces", "slug", "TEXT"), ("doc_spaces", "published", "INTEGER DEFAULT 0"), ("doc_spaces", "published_at", "REAL"),
     ("doc_spaces", "pub_index", "INTEGER DEFAULT 0"), ("doc_pages", "hide_public", "INTEGER DEFAULT 0"),
 ]

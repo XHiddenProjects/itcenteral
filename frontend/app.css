@@ -360,3 +360,9 @@ div.code-toolbar>.toolbar>.toolbar-item>button:hover,div.code-toolbar>.toolbar>.
 .os-h{display:flex;gap:10px;align-items:center;margin-bottom:6px}
 .os-h svg{width:28px;height:28px;flex:none}
 ul.plain{list-style:none;margin:0;padding:0}ul.plain li{padding:4px 0}
+
+.bk-bar { height: 10px; border-radius: 999px; background: var(--bg-2, rgba(128,128,128,.25)); overflow: hidden; position: relative; }
+.bk-bar > span { display: block; height: 100%; background: var(--accent, #4f8cff); border-radius: 999px; transition: width .6s; }
+.bk-bar.indet > span { position: absolute; width: 35%; animation: bkslide 1.4s ease-in-out infinite; }
+@keyframes bkslide { 0% { left: -35%; } 100% { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .bk-bar.indet > span { animation: none; width: 100%; opacity: .5; } }
