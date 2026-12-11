@@ -20,13 +20,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from cryptography import x509
 
-from . import actions, connectors, db, hooks, network
+from . import actions, agent, db, hooks, network
 from .errors import UserError
 
 logger = logging.getLogger("itcenteral.certs")
 PORTS = {5986: "WinRM HTTPS", 3389: "Remote Desktop", 636: "LDAPS", 443: "HTTPS", 8443: "HTTPS (8443)"}
 DEFAULT_WARN_DAYS = 30
-_NAME = "ITCenteral WinRM"
 
 
 def warn_days() -> int:
@@ -85,7 +84,7 @@ def _store(device: dict) -> list[dict]:
         for x in rows if isinstance(rows, list) else [rows]:
             out.append(_entry("store", x.get("f") or "Machine certificate", x.get("s") or "", float(x["e"]),
                               issuer=(x.get("i") or "")[:200], thumbprint=x.get("t"),
-                              renewable=(x.get("f") == _NAME)))
+                              renewable=False))
     else:
         for line in r.out.splitlines():
             m = re.match(r"(.+)\|notAfter=(.+)$", line.strip())
@@ -102,7 +101,7 @@ def check_device(device: dict, remote: bool = True) -> dict:
     """Read a device's certificates and store the soonest expiry."""
     certs = probe(device["address"])
     err = ""
-    if remote and device.get("credential_id") and device.get("status") != "offline":
+    if remote and device.get("agent_token_hash") and agent.online(device):
         try:
             certs += _store(device)
         except Exception as e:  # noqa: BLE001 - the port probe still counts
@@ -151,46 +150,15 @@ def summary() -> list[dict]:
 
 
 # --------------------------------------------------------------------------- renewal
-WIN_RENEW = r"""$ErrorActionPreference='Stop'
-$new = "$env:TEMP\itc-renew.ps1"
-@'
-Start-Sleep -Seconds 3
-$dns = @($env:COMPUTERNAME, 'localhost'); try { $dns += [System.Net.Dns]::GetHostEntry('').HostName } catch {}
-$c = New-SelfSignedCertificate -DnsName ($dns | Select-Object -Unique) -CertStoreLocation Cert:\LocalMachine\My -FriendlyName 'ITCenteral WinRM' -NotAfter (Get-Date).AddYears(2)
-Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains 'Transport=HTTPS' } | Remove-Item -Recurse -Force
-New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $c.Thumbprint -Force | Out-Null
-Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.FriendlyName -eq 'ITCenteral WinRM' -and $_.Thumbprint -ne $c.Thumbprint } | Remove-Item -Force
-Restart-Service WinRM
-'@ | Set-Content -Path $new -Encoding UTF8
-# the listener is swapped by a one-off task so this session is not cut off in the middle of the change
-$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$new`""
-Register-ScheduledTask -TaskName 'ITCenteral cert renew' -Action $a -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
-Start-ScheduledTask -TaskName 'ITCenteral cert renew'
-'Renewal started'
-"""
 NIX_RENEW = "if command -v certbot >/dev/null 2>&1; then certbot renew --quiet && echo 'certbot renew finished'; else echo 'certbot is not installed on this device'; exit 3; fi"
 
 
 def renew(device: dict) -> dict:
     if device["os_family"] == "windows":
-        if not device["protocol"].startswith("winrm"):
-            raise UserError("Windows devices must use winrm or winrm-https")
-        r = actions.run_script(device, WIN_RENEW, timeout=120)
-        if r.rc:
-            raise UserError("Renewal failed: " + (actions.error_hint(r.err + r.out) or (r.err or r.out)[:300]))
-        # the old fingerprint is no longer valid: forget it and trust the new certificate on the next connection
-        db.update("devices", device["id"], tls_pin=None)
-        time.sleep(12)
-        fresh = dict(db.one("SELECT * FROM devices WHERE id=?", (device["id"],)))
-        try:
-            connectors._pin_winrm_cert(fresh, fresh["address"], fresh.get("port") if fresh["protocol"] == "winrm-https" and fresh.get("port") else 5986)
-        except Exception as e:  # noqa: BLE001
-            logger.info("re-pin after renewal pending for %s: %r", device["name"], e)
-        msg = "A new WinRM certificate was created and the connection re-trusted."
-    else:
-        r = actions.run_script(device, NIX_RENEW, timeout=300)
-        if r.rc:
-            raise UserError("Renewal failed: " + (r.out + r.err).strip()[:300])
+        raise UserError("Windows certificates are renewed by whatever issued them (an ACME client, the domain CA or IIS). ITCenteral reports their expiry.")
+    r = actions.run_script(device, NIX_RENEW, timeout=300)
+    if r.rc:
+        raise UserError("Renewal failed: " + (r.out + r.err).strip()[:300])
         msg = r.out.strip() or "Renewed."
     fresh = dict(db.one("SELECT * FROM devices WHERE id=?", (device["id"],)))
     fresh["_quiet"] = True

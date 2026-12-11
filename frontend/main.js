@@ -5,7 +5,7 @@ const { esc, api, icon, $ } = OD;
 const root = () => $('#root');
 
 const NAV = [
-  ['Operations', [['dashboard', 'Dashboard', 'dashboard'], ['devices', 'Devices', 'monitor'], ['vulns', 'Vulnerabilities', 'shield'], ['compliance', 'Compliance & MDM', 'check']]],
+  ['Operations', [['dashboard', 'Dashboard', 'dashboard'], ['devices', 'Devices', 'monitor'], ['agents', 'Agents', 'download', 'admin'], ['vulns', 'Vulnerabilities', 'shield'], ['compliance', 'Compliance & MDM', 'check']]],
   ['Service', [['helpdesk', 'Helpdesk', 'lifebuoy'], ['deploy', 'Deployment', 'package'], ['docs', 'Documentation', 'book']]],
   ['Infrastructure', [['network', 'Network', 'globe'], ['ad', 'Active Directory', 'users', 'technician'], ['jobs', 'Jobs & tasks', 'clock'], ['workflows', 'Workflows', 'activity', 'technician'], ['server', 'Server', 'server', 'admin']]],
   ['Admin', [['settings', 'Settings', 'settings']]],

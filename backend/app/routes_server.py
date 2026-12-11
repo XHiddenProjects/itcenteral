@@ -1,11 +1,10 @@
 """Server management API: health, uptime, backups, certificates and the multi-device terminal (all admin-only)."""
-import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import certs, db, ops, serverops
+from . import backups as backups_mod, certs, db, ops, serverops
 from .deps import dev_or_404, log
 from .security import require
 
@@ -41,100 +40,129 @@ def prune(user: dict = Depends(require("admin"))):
     return serverops.prune()
 
 
-class RemoteIn(BaseModel):
-    enabled: bool = False
-    host: str = ""
-    port: int = Field(22, ge=1, le=65535)
-    credential_id: int | None = None
-    path: str = ""
-
-
-class PolicyIn(BaseModel):
-    enabled: bool = False
-    interval_hours: int = Field(24, ge=1, le=2160)
+class PlanIn(BaseModel):
+    name: str = Field(max_length=80)
+    device_id: int | None = None          # None = this server
+    type: str = Field(pattern="^(full|volumes|files)$")
+    items: list[str] = Field(default_factory=list, max_length=200)
+    dest_kind: str = Field("local", pattern="^(local|share|server)$")
+    dest: str = Field("", max_length=500)
+    days: list[int] = Field(default_factory=list, max_length=7)
     time: str = Field("", max_length=5)
-    local_dir: str = Field("", max_length=500)
+    interval_hours: int = Field(24, ge=1, le=2160)
+    enabled: bool = True
     keep_last: int = Field(7, ge=0, le=1000)
     keep_days: int = Field(30, ge=0, le=3650)
-    local_enabled: bool = True
-    os_target: str = Field("", max_length=300)
-    days: list[int] = Field(default_factory=list, max_length=7)
-    scope: str = Field("custom", pattern="^(full|custom)$")
-    items: list[str] = Field(default_factory=list, max_length=12)
+    sftp: bool = False
+
+
+class StorageIn(BaseModel):
     passphrase: str = Field("", max_length=200)
     clear_passphrase: bool = False
-    remote: RemoteIn = RemoteIn()
+    remote: dict = Field(default_factory=dict)
 
 
 @router.get("/backups")
 def backups(user: dict = Depends(require("admin"))):
-    return {"policy": serverops.public_policy(), "items": serverops.list_backups(), "pending": serverops.pending_restore()}
+    runs = db.q("SELECT id,plan_id,plan_name,target,type,started,finished,status,size,files,dest,actor FROM backup_runs ORDER BY id DESC LIMIT 60")
+    return {"plans": backups_mod.plans(), "runs": runs, "storage": backups_mod.public_storage(), "files": backups_mod.list_files(),
+            "recovery": backups_mod.RECOVERY}
 
 
-@router.put("/backups/policy")
-def backup_policy(body: PolicyIn, user: dict = Depends(require("admin"))):
-    res = serverops.save_policy(body.model_dump())
-    log(user, "backup_policy", "server", f"enabled={res['enabled']} keep_last={res['keep_last']} keep_days={res['keep_days']}")
+@router.post("/backups/plans")
+def plan_create(body: PlanIn, user: dict = Depends(require("admin"))):
+    p = backups_mod.save_plan(body.model_dump())
+    log(user, "backup_plan_create", p["name"], f"{p['type']} on {p['target']}")
+    return p
+
+
+@router.put("/backups/plans/{pid}")
+def plan_update(pid: int, body: PlanIn, user: dict = Depends(require("admin"))):
+    p = backups_mod.save_plan(body.model_dump(), pid)
+    log(user, "backup_plan_update", p["name"])
+    return p
+
+
+@router.delete("/backups/plans/{pid}")
+def plan_delete(pid: int, user: dict = Depends(require("admin"))):
+    p = backups_mod.get_plan(pid)
+    backups_mod.delete_plan(pid)
+    log(user, "backup_plan_delete", p["name"])
+    return {"ok": True}
+
+
+@router.post("/backups/plans/{pid}/run")
+def plan_run(pid: int, user: dict = Depends(require("admin"))):
+    """A backup can take hours, so it runs as a background task (watch it under Jobs & tasks)."""
+    p = backups_mod.get_plan(pid)
+    return {"task_id": ops.submit("backup", p["target"], lambda lg: lg(backups_mod.run_plan(pid, user["username"], lg)["message"]), user["username"])}
+
+
+@router.put("/backups/storage")
+def storage_save(body: StorageIn, user: dict = Depends(require("admin"))):
+    res = backups_mod.save_storage(body.model_dump())
+    log(user, "backup_storage", "server")
     return res
-
-
-@router.post("/backups/run")
-def backup_run(user: dict = Depends(require("admin"))):
-    """A backup of the whole operating system can take hours, so it runs as a background task (watch it under Jobs & tasks)."""
-    pol = serverops.policy()
-    if "system" in serverops.selected_items(pol):
-        return {"task_id": ops.submit("backup", "server backup", lambda lg: lg(serverops.run_backup(user["username"], lg)["message"]), user["username"])}
-    return serverops.run_backup(user["username"])
 
 
 @router.get("/backups/remote")
 def backups_remote(user: dict = Depends(require("admin"))):
     try:
-        return {"items": serverops.remote_backups()}
+        return {"items": backups_mod.remote_backups()}
     except Exception:  # noqa: BLE001
         raise HTTPException(502, "Could not list the SFTP server; check its settings and host key (details are in the server log)")
 
 
-@router.get("/backups/{name}")
-def backup_download(name: str, user: dict = Depends(require("admin"))):
-    f = serverops.backup_path(name)
+class FileIn(BaseModel):
+    folder: str = Field(pattern="^(plan|dev)[0-9]+$")
+    name: str = Field(max_length=200)
+    passphrase: str = Field("", max_length=200)
+
+
+@router.get("/backups/file")
+def file_download(folder: str, name: str, user: dict = Depends(require("admin"))):
+    f = backups_mod.file_path(folder, name)
     log(user, "backup_download", name)
     return FileResponse(f, filename=name, media_type="application/octet-stream")
 
 
-class VerifyIn(BaseModel):
-    passphrase: str = Field("", max_length=200)
+@router.post("/backups/file/verify")
+def file_verify(body: FileIn, user: dict = Depends(require("admin"))):
+    return backups_mod.verify(body.folder, body.name, body.passphrase)
 
 
-@router.post("/backups/{name}/verify")
-def backup_verify(name: str, body: VerifyIn, user: dict = Depends(require("admin"))):
-    return serverops.verify(name, body.passphrase)
-
-
-class RestoreIn(BaseModel):
-    items: list[str] = Field(min_length=1, max_length=12)
-    passphrase: str = Field("", max_length=200)
-
-
-@router.post("/backups/{name}/restore")
-def backup_restore(name: str, body: RestoreIn, user: dict = Depends(require("admin"))):
-    """Stage a restore. Nothing changes until the server restarts; then the replaced files are kept in a restore-previous folder."""
-    res = serverops.stage_restore(name, body.items, body.passphrase)
-    log(user, "backup_restore_staged", name, ",".join(res["items"]))
-    return res
-
-
-@router.delete("/backups/restore")
-def backup_restore_cancel(user: dict = Depends(require("admin"))):
-    serverops.cancel_restore()
+@router.post("/backups/file/delete")
+def file_delete(body: FileIn, user: dict = Depends(require("admin"))):
+    backups_mod.delete_file(body.folder, body.name)
+    log(user, "backup_delete", body.name)
     return {"ok": True}
 
 
-@router.delete("/backups/{name}")
-def backup_delete(name: str, user: dict = Depends(require("admin"))):
-    serverops.delete_backup(name)
-    log(user, "backup_delete", name)
-    return {"ok": True}
+class RestoreIn(FileIn):
+    target: str = Field(max_length=500)
+    device_id: int | None = None   # None = restore onto this server
+
+
+@router.post("/backups/file/restore")
+def file_restore(body: RestoreIn, user: dict = Depends(require("admin"))):
+    """Extract an archive held on this server into a folder, on this server or on a computer with an agent."""
+    log(user, "backup_restore", body.name, f"-> {body.target}")
+    if body.device_id:
+        return backups_mod.restore_to_device(body.device_id, body.folder, body.name, body.target, user["username"])
+    return backups_mod.restore_here(body.folder, body.name, body.target, body.passphrase)
+
+
+class DevicePathIn(BaseModel):
+    device_id: int
+    path: str = Field(max_length=500)
+    target: str = Field(max_length=500)
+
+
+@router.post("/backups/restore-on-device")
+def restore_on_device(body: DevicePathIn, user: dict = Depends(require("admin"))):
+    """Restore an archive that is stored on the computer itself (a local drive or share) back onto it."""
+    log(user, "backup_restore", body.path, f"-> {body.target}")
+    return backups_mod.restore_from_device_path(body.device_id, body.path, body.target, user["username"])
 
 
 # --------------------------------------------------------------------------- certificates

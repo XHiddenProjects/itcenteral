@@ -3,6 +3,40 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-12-11
+
+ITCenteral moves from agentless (WinRM/SSH) to an **agent** model. Read the upgrade notes below.
+
+### Added
+
+- **Agents.** A small outbound-only agent (PowerShell on Windows, POSIX shell on Linux and macOS) replaces WinRM and SSH. New **Agents** page: download a self-enrolling installer per OS (`.ps1`, `.sh`, `.command`), an iOS/iPadOS web-clip profile and an Android install link, manage expiring enrolment keys, update, ping, uninstall and revoke. Agents authenticate with per-computer tokens (stored hashed), update themselves, pin self-signed server certificates, and need no inbound ports. The installers add only an outbound firewall rule for the server port.
+- **Backup plans, like Windows Server Backup.** Entire server (all volumes, system state, bare-metal recovery), specific volumes, or files and folders, for this server or any agent computer; scheduled by weekday and time or interval, or run once; to local/external disks, network shares or the ITCenteral server; Windows uses `wbadmin` with VSS and a dedicated drive (versions managed automatically) or share (latest only); retention by count and age; sealed archives; optional SFTP copy; verify, download, delete and restore; a recovery guide for same-server restore and bare-metal or different-hardware recovery on Windows, Linux and macOS.
+- Diagram dropdown in all three editors (Markdown, HTML, BBCode); unique toolbar icons.
+
+### Changed
+
+- Devices no longer have protocol, port, credential, sudo or insecure-TLS settings; a computer's address is optional until its agent enrols.
+- Credentials are now only for the SFTP backup copy (password or key).
+- Live discovery only finds hosts; **Adopt** creates a device and sends you to the Agents page.
+- Deployment downloads installers through a one-time link on every OS; certificate renewal on Windows is left to the issuer.
+- The GPS plugin reports a short success message instead of echoing the whole script.
+- README, SECURITY.md and the starter knowledge base describe the agent model.
+
+### Removed
+
+- WinRM and SSH connectors, the enrolment token/commands, SSH host-key pinning and the `pywinrm` dependency; the old application-only backup/restore staging.
+
+### Fixed
+
+- BBCode `[code]` blocks lost new lines and tabs, and `[mermaid]` blocks failed to render (line breaks were turned into `<br>` inside `<pre>`).
+- Deleted monitors and devices stayed in the uptime table.
+
+### Upgrade notes
+
+- On first start 1.0.0 runs a **one-time clean-up**: it removes retired WinRM/SSH data, the old enrolment token and old backup policy (converted into backup storage settings), and queues a one-time clean-up on each computer the first time its agent connects (WinRM listener and certificates created by ITCenteral, firewall rules, renewal task, temporary files). WinRM itself is left enabled.
+- Install the agent on each computer (Agents page); existing devices are matched by name.
+- Windows agent, `wbadmin`/VSS backups and macOS were not run on real hardware during development; test a restore before relying on them. Android and iOS cannot receive pushed commands.
+
 ## [0.0.15] - 2026-12-09
 
 ### Added
@@ -344,6 +378,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[1.0.0]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.0
 [0.0.15]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.15
 [0.0.14]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.14
 [0.0.13]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v0.0.13

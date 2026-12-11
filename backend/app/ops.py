@@ -67,7 +67,7 @@ def inventory(dev_id: int, log) -> None:
         compliance.store(dev_id, res)
         log(f"[{d['name']}] mobile device: compliance {compliance.score(res)}% from the last reported posture (phones report via check-in)")
         return
-    log(f"[{d['name']}] collecting inventory over {d['protocol']}...")
+    log(f"[{d['name']}] collecting inventory through the agent...")
     try:
         data = collectors.scan_device(d)
         d2 = get_device(dev_id)
@@ -297,7 +297,8 @@ def start_scheduler() -> None:
                 _pool.submit(live.tick)
                 from . import workflows
                 _pool.submit(workflows.tick)
-                from . import serverops
+                from . import agent, serverops
+                _pool.submit(agent.tick)
                 _pool.submit(serverops.tick)
                 snapshot_metrics()
             except Exception:  # noqa: BLE001 - scheduler must never die

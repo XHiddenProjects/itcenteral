@@ -29,12 +29,11 @@ def test_login_lockout(client, admin):
 def test_device_validation(client, tech):
     r = client.post("/api/devices", headers=tech, json={"name": "w", "address": "bad host; rm -rf", "os_family": "windows"})
     assert r.status_code == 400
-    r = client.post("/api/devices", headers=tech, json={"name": "w", "address": "10.0.0.9", "os_family": "windows", "protocol": "ssh"})
-    assert r.status_code == 400
     r = client.post("/api/devices", headers=tech, json={"name": "w", "address": "win01.corp.local", "os_family": "windows"})
     assert r.status_code == 200
     d = client.get("/api/devices", headers=tech).json()
-    assert any(x["protocol"] == "winrm-https" for x in d)
+    assert any(x["name"] == "w" and x["agent"]["installed"] is False for x in d)
+    assert client.post("/api/devices", headers=tech, json={"name": "w2", "address": "win01.corp.local", "os_family": "windows"}).status_code == 409
 
 
 def test_credentials_never_leak_secrets(client, admin):

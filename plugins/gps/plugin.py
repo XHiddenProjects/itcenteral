@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from app import connectors, db, hooks, mobile, security
-from app.errors import UserError
+from app.errors import UserError, public_message
 from app.plugins import Text
 
 _spec = importlib.util.spec_from_file_location("itcenteral_gps_reporter", Path(__file__).with_name("reporter.py"))
@@ -203,9 +203,10 @@ def register(api):
                     full = db.one("SELECT * FROM devices WHERE id=?", (d["id"],))
                     r = connectors.connect(full).run(script, timeout=120, sudo=True)
                     out["pushed"] = r.ok
-                    out["output"] = ((r.out or "") + (r.err or "")).strip()[-800:]
+                    # success: a short confirmation (never the script or its echo); failure: the tail of the output, which holds the reason
+                    out["output"] = "Reporter installed and running." if r.ok else ((r.out or "") + (r.err or "")).strip()[-800:] or "The install script failed."
                 except Exception as e:  # noqa: BLE001
-                    out["output"] = "Could not reach the device: " + str(e)[:200]
+                    out["output"] = "Could not reach the device: " + public_message(e)
         db.audit(ctx["user"]["username"], "gps_reporter", d["name"], "pushed" if out["pushed"] else "", ctx["ip"])
         return out
 
@@ -261,9 +262,9 @@ def register(api):
             full = db.one("SELECT * FROM devices WHERE id=?", (d["id"],))
             r = connectors.connect(full).run(script, timeout=90, sudo=True)
             out["pushed"] = r.ok
-            out["output"] = ((r.out or "") + (r.err or "")).strip()[-600:]
+            out["output"] = "Reporter removed." if r.ok else ((r.out or "") + (r.err or "")).strip()[-600:] or "The removal script failed."
         except Exception as e:  # noqa: BLE001
-            out["output"] = "Could not reach the device: " + str(e)[:200]
+            out["output"] = "Could not reach the device: " + public_message(e)
         db.audit(ctx["user"]["username"], "gps_reporter_removed", d["name"], "pushed" if out["pushed"] else "", ctx["ip"])
         return out
 

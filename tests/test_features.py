@@ -301,17 +301,14 @@ def test_build_commands_for_uploaded_files():
     assert "installer -pkg /tmp/od_y.pkg" in pkg and "curl" not in pkg
 
 
-def test_deploy_pushes_file_over_sftp_then_runs(client, admin, monkeypatch):
-    """The Unix path: copy with put(), verify + install with run(), nothing downloaded by the device."""
+def test_deploy_downloads_file_through_the_agent_then_runs(client, admin, monkeypatch):
+    """The Unix path: the agent downloads the installer from a one-time link, verifies its SHA-256 and installs it."""
     from app import connectors, deploy, db
     sha = _upload(client, admin, "tool.deb", b"deb-bytes").json()["sha256"]
     did = client.post("/api/devices", headers=admin, json={"name": "u1", "address": "10.88.0.1", "os_family": "linux"}).json()["id"]
     calls = []
 
     class Fake:
-        def put(self, local, remote):
-            calls.append(("put", open(local, "rb").read(), remote))
-
         def run(self, cmd, timeout=0, sudo=False):
             calls.append(("run", cmd))
             return connectors.Result(0, "installed")
@@ -319,6 +316,7 @@ def test_deploy_pushes_file_over_sftp_then_runs(client, admin, monkeypatch):
         def close(self):
             pass
     monkeypatch.setattr(connectors, "connect", lambda dev: Fake())
+    monkeypatch.setattr(deploy, "make_link", lambda sha, dev: "http://10.88.0.9:8787/dl/tok")
     dev = db.one("SELECT * FROM devices WHERE id=?", (did,))
     dep = deploy.start({"id": 1, "name": "T", "defs": json.dumps({"linux": {"type": "deb", "file": sha, "sha256": sha, "filename": "tool.deb"}})}, "install", [dev], "admin")
     import time
@@ -328,8 +326,8 @@ def test_deploy_pushes_file_over_sftp_then_runs(client, admin, monkeypatch):
             break
         time.sleep(0.1)
     assert run["status"] == "success", run
-    assert calls[0][0] == "put" and calls[0][1] == b"deb-bytes" and calls[0][2].startswith("/tmp/od_") and calls[0][2].endswith(".deb")
-    assert calls[1][0] == "run" and calls[0][2] in calls[1][1]
+    assert calls[0][0] == "run" and calls[0][1].startswith("curl -fsSLk -o /tmp/od_") and "http://10.88.0.9:8787/dl/tok" in calls[0][1]
+    assert "sha256sum -c" in calls[0][1] and ".deb" in calls[0][1]
 
 
 # ----------------------------------------------------------------------------------------------- no internal server errors
@@ -411,69 +409,12 @@ def test_enrolment_urls_and_enrol(client, admin, viewer):
     assert client.get("/api/enroll/urls", headers=admin).json()["urls"][0] == "https://itc.example.com"
     assert client.put("/api/settings/server", headers=admin, json={**body, "public_url": "javascript:x"}).status_code == 400
     client.put("/api/settings/server", headers=admin, json={**body, "public_url": ""})
-    tok = client.post("/api/enroll/token", headers=admin).json()["token"]
-    assert client.post("/api/enroll", json={"token": "wrong", "name": "x", "os_family": "linux"}).status_code == 403
-    assert tok.startswith("enr_")
 
 
-def test_winrm_failure_is_reported_as_connect_error_with_a_hint(monkeypatch):
-    """An SSL failure on an already-open session is reported as a ConnectError with a hint (never an AttributeError)."""
-    import requests
-    from app import connectors, network, wake
-    monkeypatch.setattr(wake, "ensure_awake", lambda d, ports, wait=75.0: True)
-    monkeypatch.setattr(network, "_open_ports", lambda ip, ports, t: [5986])
-    monkeypatch.setattr(network, "fetch_peer_cert", lambda h, p, t=8.0: b"cert-1")
-    dev = {"address": "10.9.9.9", "protocol": "winrm-https", "port": None, "os_family": "windows"}
-    c = connectors.WinRMConnector(dev, {"username": "u", "password": "p"})
-
-    class Boom:
-        def run_ps(self, script):
-            raise requests.exceptions.SSLError("CERTIFICATE_VERIFY_FAILED self-signed certificate")
-    c.sess = Boom()
-    with pytest.raises(connectors.ConnectError) as ei:
-        c.run("whoami")
-    assert "self-signed" in str(ei.value) and "enrolment command" in str(ei.value)
 
 
-def test_winrm_self_signed_certificate_is_pinned_automatically(monkeypatch):
-    import hashlib
-    from app import connectors, db, network, wake
-    monkeypatch.setattr(wake, "ensure_awake", lambda d, ports, wait=75.0: True)
-    monkeypatch.setattr(network, "_open_ports", lambda ip, ports, t: [5986])
-    certs = {"v": b"cert-1"}
-    monkeypatch.setattr(network, "fetch_peer_cert", lambda h, p, t=8.0: certs["v"])
-    monkeypatch.setattr(network, "chains_to_trusted_ca", lambda h, p, t=8.0: False)
-    did = db.insert("devices", name="Student1", address="10.9.9.10", os_family="windows", protocol="winrm-https", created=1.0)
-    dev = db.one("SELECT * FROM devices WHERE id=?", (did,))
-    connectors.WinRMConnector(dev, {"username": "u", "password": "p"})          # first connect: no error, certificate pinned
-    assert db.one("SELECT tls_pin FROM devices WHERE id=?", (did,))["tls_pin"] == hashlib.sha256(b"cert-1").hexdigest()
-    dev = db.one("SELECT * FROM devices WHERE id=?", (did,))
-    connectors.WinRMConnector(dev, {"username": "u", "password": "p"})          # same certificate: fine
-    certs["v"] = b"cert-2"                                                      # swapped certificate: refused
-    dev = db.one("SELECT * FROM devices WHERE id=?", (did,))
-    with pytest.raises(connectors.ConnectError, match="changed"):
-        connectors.WinRMConnector(dev, {"username": "u", "password": "p"})
-    monkeypatch.setattr(network, "chains_to_trusted_ca", lambda h, p, t=8.0: True)   # ...unless it now chains to a trusted CA
-    connectors.WinRMConnector(dev, {"username": "u", "password": "p"})
-    assert db.one("SELECT tls_pin FROM devices WHERE id=?", (did,))["tls_pin"] == hashlib.sha256(b"cert-2").hexdigest()
 
 
-def test_enrolment_refreshes_trust_for_known_devices(client, admin, monkeypatch):
-    from app import ops
-    monkeypatch.setattr(ops, "submit", lambda *a, **k: None)   # no background scan during this test
-    tok = client.post("/api/enroll/token", headers=admin).json()["token"]
-    fp1, fp2 = "a" * 64, "b" * 64
-    body = {"token": tok, "name": "Lab-PC-7", "os_family": "windows", "tls_sha256": fp1, "winrm_port": 5986}
-    from fastapi.testclient import TestClient
-    from app.main import app
-    ip = TestClient(app, client=("10.20.30.40", 50000))                          # enrolment needs an IPv4 source address
-    r = ip.post("/api/enroll", json=body); assert r.status_code == 200 and r.json()["created"] and r.json()["trust_refreshed"]
-    dev = [d for d in client.get("/api/devices", headers=admin).json() if d["name"] == "Lab-PC-7"][0]
-    assert dev["tls_pin"] == fp1 and dev["protocol"] == "winrm-https"
-    r = ip.post("/api/enroll", json={**body, "tls_sha256": fp2}); assert not r.json()["created"]       # re-enrol replaces the old pin
-    dev = [d for d in client.get("/api/devices", headers=admin).json() if d["name"] == "Lab-PC-7"][0]
-    assert dev["tls_pin"] == fp2
-    assert ip.post("/api/enroll", json={**body, "tls_sha256": "zz"}).status_code == 422
 
 
 @pytest.mark.parametrize("addr,ok", [("name@company.com", True), ("first.last+tag@sub.example.co.uk", True), ("a@b", False), ("a@b.c", False), ("a b@c.com", False),
@@ -528,8 +469,8 @@ def test_starter_knowledge_base(client, admin, viewer):
     assert client.post("/api/kb/starter", headers=admin).json() == {"added": 0}   # nothing duplicated
     db.run("DELETE FROM kb WHERE title=?", ("Roles and who can do what",))
     assert client.post("/api/kb/starter", headers=admin).json() == {"added": 1}
-    hits = client.get("/api/kb?q=winrm", headers=admin).json()
-    assert any("Windows" in h["title"] for h in hits)
+    hits = client.get("/api/kb?q=agent", headers=admin).json()
+    assert any("agent" in h["title"] for h in hits)
     kb_seed.seed_once()  # never re-seeds once it has run, so deleting articles on purpose sticks
 
 
@@ -1038,9 +979,8 @@ def test_plugin_and_theme_language_packs_merge_under_core(client, admin, tmp_pat
     client.put("/api/plugins/gps/enabled", headers=admin, json={"enabled": False})
 
 
-def test_wake_on_lan_and_long_script_upload(monkeypatch):
-    import base64
-    from app import connectors, network, wake
+def test_wake_on_lan(monkeypatch):
+    from app import wake
     assert wake.magic_packet("aa:bb:cc:dd:ee:ff") == b"\xff" * 6 + bytes.fromhex("aabbccddeeff") * 16
     with pytest.raises(ValueError):
         wake.magic_packet("nope")
@@ -1052,25 +992,7 @@ def test_wake_on_lan_and_long_script_upload(monkeypatch):
     monkeypatch.setattr(wake, "mac_for", lambda d: "aa:bb:cc:dd:ee:ff")
     monkeypatch.setattr(wake.time, "sleep", lambda s: None)
     assert wake.ensure_awake({"address": "10.0.0.9", "name": "pc"}, [5986]) is True and sent == ["aa:bb:cc:dd:ee:ff"]
-    # a long script is uploaded in small pieces and run from a file, never as one oversized command line
-    monkeypatch.setattr(wake, "ensure_awake", lambda d, ports, wait=75.0: True)
-    monkeypatch.setattr(network, "_open_ports", lambda ip, ports, t: [5985])
-    c = connectors.WinRMConnector({"address": "10.0.0.9", "protocol": "winrm", "port": None, "os_family": "windows"}, {"username": "u", "password": "p"})
-    cmds = []
 
-    class R:
-        status_code, std_out, std_err = 0, b"ok", b""
-
-    class S:
-        def run_ps(self, cmd):
-            cmds.append(cmd); return R()
-    c.sess = S()
-    big = "Write-Output 'x'\n" * 600
-    assert c.run(big).out == "ok"
-    assert max(len(x) for x in cmds) < 2200 and len(cmds) > 4
-    chunks = "".join(x.split("', ")[0].split("'")[-1] if "AppendAllText" in x else "" for x in cmds)
-    chunks = "".join(x[x.index("b64\", '") + 7:x.rindex("')")] for x in cmds if "AppendAllText" in x)
-    assert base64.b64decode(chunks).decode() == big
 
 
 def test_workflow_schedule_days_and_time():
@@ -1102,225 +1024,97 @@ def test_workflow_schedule_saved_via_api(client, admin):
     assert bad.status_code == 400
 
 
-def test_server_backups_policy_and_verify(client, admin, tmp_path, monkeypatch):
-    from app import osbackup
-    monkeypatch.setattr(osbackup, "SYSTEM", "Linux")
-    def fake_image(dest, stem, target, keep, skip, log):
-        f = dest / f"{stem}-os.txt"
-        f.write_text("image")
-        return f
-    monkeypatch.setattr(osbackup, "capture_image", fake_image)
-    d = tmp_path / "bk"
-    pol = {"enabled": True, "interval_hours": 24, "local_dir": str(d), "keep_last": 2, "keep_days": 0, "scope": "full", "items": [], "passphrase": ""}
-    assert client.put("/api/server/backups/policy", headers=admin, json=pol).status_code == 400  # a full backup holds the keys: needs a passphrase
-    pol["passphrase"] = "long enough phrase"
-    r = client.put("/api/server/backups/policy", headers=admin, json=pol)
-    assert r.status_code == 200 and r.json()["passphrase_set"] and "passphrase" not in r.json()
-    import time as _t
-    for i in range(3):
-        b = client.post("/api/server/backups/run", headers=admin)
-        assert b.status_code == 200, b.text
-        tid = b.json()["task_id"]  # a full-server backup (with the operating system) runs as a background task
-        for _ in range(100):
-            t = [x for x in client.get("/api/tasks", headers=admin).json() if x["id"] == tid]
-            if t and t[0]["status"] in ("done", "failed"):
-                break
-            _t.sleep(0.1)
-        assert t[0]["status"] == "done", t
-        _t.sleep(1.1)
-    allf = client.get("/api/server/backups", headers=admin).json()["items"]
-    items = [i for i in allf if i["kind"] == "data"]
-    assert len(items) == 2 and all(i["sealed"] for i in items)  # the oldest set expired, data and OS file together
-    assert len([i for i in allf if i["kind"] == "os"]) == 2
-    v = client.post(f"/api/server/backups/{items[0]['name']}/verify", headers=admin, json={})
-    assert v.status_code == 200 and v.json()["ok"] and v.json()["has_keys"]
-    assert client.post(f"/api/server/backups/{items[0]['name']}/verify", headers=admin, json={"passphrase": "wrong wrong"}).status_code == 400
-    assert client.get("/api/server/backups/../../etc/passwd", headers=admin).status_code in (400, 404)
-    assert client.delete(f"/api/server/backups/{items[1]['name']}", headers=admin).status_code == 200
-    assert client.get("/api/server/health", headers=admin).json()["db_bytes"] > 0
-    assert client.get("/api/server/uptime", headers=admin).json()["items"]  # the server's own start is logged
+def _plan(client, admin, **kw):
+    body = {"name": "p", "type": "files", "items": [], "dest_kind": "local", "dest": "", "keep_last": 2, "keep_days": 0}
+    body.update(kw)
+    return client.post("/api/server/backups/plans", headers=admin, json=body)
 
 
-def test_backup_expiry_rules():
-    import time as _t
-    from app import serverops
-    now = _t.time()
-    items = [(f"n{i}", now - i * 86400 - 60) for i in range(6)]  # a minute past each day boundary: no clock-resolution flakiness
-    assert serverops._expire(items, {"keep_last": 2, "keep_days": 0}) == ["n2", "n3", "n4", "n5"]
-    assert serverops._expire(items, {"keep_last": 0, "keep_days": 3}) == ["n3", "n4", "n5"]
-    assert serverops._expire(items, {"keep_last": 1, "keep_days": 3}) == ["n3", "n4", "n5"]
+def test_backup_plan_validation(client, admin, tmp_path):
+    assert _plan(client, admin, items=[]).status_code == 400                           # files needs paths
+    assert _plan(client, admin, type="volumes", items=[]).status_code == 400
+    assert _plan(client, admin, items=[str(tmp_path)], dest="relative/dir").status_code == 400
+    assert _plan(client, admin, items=[str(tmp_path / "..")], dest=str(tmp_path / "d")).status_code == 400
+    assert _plan(client, admin, items=[str(tmp_path)], dest=str(tmp_path / "d"), keep_last=0, keep_days=0).status_code == 400
+    assert _plan(client, admin, items=[str(tmp_path)], dest_kind="server").status_code == 400   # the server cannot upload to itself
+    assert _plan(client, admin, items=[str(tmp_path)], dest=str(tmp_path / "d"), time="25:00").status_code == 400
+    assert _plan(client, admin, type="full", dest=str(tmp_path / "d"), sftp=True).status_code == 400   # no SFTP server configured
 
 
-def test_terminal_and_cert_endpoints(client, admin, tech, monkeypatch):
-    from app import actions, connectors, db
-    did = db.insert("devices", name="termbox", address="10.9.9.9", os_family="linux", protocol="ssh", status="online")
-    wid = db.insert("devices", name="winbox", address="10.9.9.8", os_family="windows", protocol="winrm", status="online")
-    monkeypatch.setattr(actions, "run_script", lambda d, s, timeout=300: connectors.Result(0, "hello from " + d["name"], ""))
-    assert client.post("/api/terminal/run", headers=tech, json={"command": "id", "device_ids": [did], "os_family": "linux"}).status_code == 403
-    r = client.post("/api/terminal/run", headers=admin, json={"command": "id", "device_ids": [did, wid], "os_family": "linux"})
-    assert r.status_code == 200, r.text
-    import time as _t
-    for _ in range(50):
-        j = client.get("/api/terminal/jobs/" + r.json()["job"], headers=admin).json()
-        if j["finished"]:
-            break
-        _t.sleep(0.1)
-    assert j["results"][str(did)]["output"] == "hello from termbox"
-    assert j["results"][str(wid)]["status"] == "skipped"
-    c = client.get("/api/certs", headers=tech)
-    assert c.status_code == 200 and any(i["id"] == did for i in c.json()["items"])
+def test_windows_plan_rules():
+    import pytest
+    from app import bkscripts
+    from app.errors import UserError
+    with pytest.raises(UserError):
+        bkscripts.validate("windows", "full", [], "local", r"D:\Backups")          # wbadmin needs a drive or a share, not a folder
+    assert bkscripts.validate("windows", "full", [], "local", "e:") == ([], "E:")
+    assert bkscripts.validate("windows", "volumes", ["c:", "D:"], "share", r"\\nas\backups")[0] == ["C:", "D:"]
+    with pytest.raises(UserError):
+        bkscripts.validate("windows", "full", [], "server", "")                     # images cannot be streamed to the server
+    s = bkscripts.backup_script("windows", "full", [], "local", "E:", 5, 0)
+    for needle in ("wbadmin.exe start backup", "-allCritical", "-systemState", "-vssFull", "-keepVersions:$keep"):
+        assert needle in s
+    f = bkscripts.backup_script("windows", "files", [r"C:\Data", r"D:\Docs"], "server", "", 3, 0)
+    assert "Win32_ShadowCopy" in f and "Send-ItcFile" in f and "tar.exe" in f
+    assert "'C:\\Data'" in f
 
 
-def test_backup_custom_scope_days_and_restore(client, admin, tmp_path, monkeypatch):
-    import time as _t
-    from app import config, serverops
-    d = tmp_path / "bk2"
-    base = {"enabled": True, "local_dir": str(d), "keep_last": 5, "keep_days": 0, "passphrase": ""}
-    assert client.put("/api/server/backups/policy", headers=admin, json={**base, "scope": "custom", "items": []}).status_code == 400
-    r = client.put("/api/server/backups/policy", headers=admin, json={**base, "scope": "custom", "items": ["database", "config"], "days": [0, 2], "time": "03:30"})
-    assert r.status_code == 200 and r.json()["days"] == [0, 2] and r.json()["time"] == "03:30"
-    # weekday + time scheduling
-    p = serverops.policy()
-    lt = _t.localtime()
-    p["last_run"] = 0
-    p["days"] = [(lt.tm_wday + 1) % 7]
-    assert not serverops.backup_due(p=p)  # not today
-    p["days"], p["time"] = [lt.tm_wday], "00:00"
-    assert serverops.backup_due(p=p)
-    p["last_run"] = _t.time()
-    assert not serverops.backup_due(p=p)  # already ran today
-    b = client.post("/api/server/backups/run", headers=admin).json()
-    assert b["items"] == ["database", "config"]
-    v = client.post(f"/api/server/backups/{b['name']}/verify", headers=admin, json={}).json()
-    assert v["ok"] and v["items"] == ["database", "config"] and v["scope"] == "custom"
-    # chunked sealing round-trips
-    src = tmp_path / "big.bin"
-    src.write_bytes(b"x" * (serverops.CHUNK + 1234))
-    sealed, plain = tmp_path / "big.sealed", tmp_path / "big.out"
-    serverops._seal_file(src, sealed, "pass phrase 1")
-    serverops._unseal_file(sealed, plain, "pass phrase 1")
-    assert plain.read_bytes() == src.read_bytes()
-    import pytest as _p
-    with _p.raises(Exception):
-        serverops._unseal_file(sealed, plain, "wrong")
-    # staged restore is applied at start-up with the replaced file kept
-    dd = tmp_path / "data"
-    (dd / serverops.PENDING).mkdir(parents=True)
-    (dd / serverops.PENDING / "config.json").write_text('{"new": 1}')
-    (dd / serverops.PENDING / "ITEMS.json").write_text('["config"]')
-    (dd / "config.json").write_text('{"old": 1}')
-    assert serverops.apply_pending_restore(dd)
-    assert (dd / "config.json").read_text() == '{"new": 1}'
-    assert any((x / "config.json").read_text() == '{"old": 1}' for x in dd.glob("restore-previous-*"))
-    assert not (dd / serverops.PENDING).exists()
-    st = client.post(f"/api/server/backups/{b['name']}/restore", headers=admin, json={"items": ["database"]})
-    assert st.status_code == 200 and st.json()["items"] == ["database"]
-    assert client.get("/api/server/backups", headers=admin).json()["pending"]
-    assert client.delete("/api/server/backups/restore", headers=admin).status_code == 200
-    assert not client.get("/api/server/backups", headers=admin).json()["pending"]
+def test_linux_files_backup_runs_and_expires_sets(client, admin, tmp_path):
+    import shutil, time
+    if shutil.which("bash") is None or shutil.which("tar") is None:
+        import pytest; pytest.skip("needs bash and tar")
+    src = tmp_path / "src"; (src / "sub").mkdir(parents=True)
+    (src / "sub" / "a.txt").write_text("hello"); (src / "b.txt").write_text("b")
+    dest = tmp_path / "dest"
+    pid = _plan(client, admin, items=[str(src / "sub"), str(src / "b.txt")], dest=str(dest), keep_last=2).json()["id"]
+    from app import backups
+    for _ in range(3):
+        backups.run_plan(pid, "pytest")
+        time.sleep(1.1)
+    stems = {n.split("-")[2] + n.split("-")[3] for n in (f.name for f in dest.iterdir()) if n.endswith(".tar.gz")} if False else None
+    sets = sorted({f.name[:len("itcenteral-backup-20260101-000000")] for f in dest.iterdir() if f.name.endswith(".tar.gz")})
+    assert len(sets) == 2                                                 # retention keeps the newest two sets
+    assert any(f.name.endswith(".info.txt") for f in dest.iterdir())      # rebuild information is saved next to the archives
+    runs = client.get("/api/server/backups", headers=admin).json()["runs"]
+    assert runs[0]["status"] == "ok" and runs[0]["size"] > 0
+    # verify and restore an archive into an empty folder
+    files = client.get("/api/server/backups", headers=admin).json()["files"]
+    arc = next(f for f in files if f["name"].endswith("b.txt.tar.gz"))
+    assert client.post("/api/server/backups/file/verify", headers=admin, json={"folder": arc["folder"], "name": arc["name"]}).json()["ok"]
+    out = tmp_path / "restored"
+    r = client.post("/api/server/backups/file/restore", headers=admin, json={"folder": arc["folder"], "name": arc["name"], "target": str(out)})
+    assert r.status_code == 200 and (out / "b.txt").read_text() == "b"
+    assert client.post("/api/server/backups/file/restore", headers=admin, json={"folder": arc["folder"], "name": arc["name"], "target": str(out)}).status_code == 400  # not empty
 
 
-def test_discovery_identifies_quiet_hosts(monkeypatch):
-    import socket as _s, threading as _th
-    from app import network
-    assert network.guess_os([], ttl=128) == "Windows" and network.guess_os([], ttl=64) == "Linux/Unix"
-    assert network.guess_os([], vendor="Apple") == "Apple device" and network.guess_os([], netbios=True) == "Windows"
-    assert network.guess_os([135]) == "Windows" and network.guess_os([22, 80]) == "Linux/Unix" and network.guess_os([], 0) == "Unknown"
-    assert network.vendor_of("2C:EA:7F:28:34:D6") == "Dell"
-    # a fake NetBIOS node-status responder: the name and MAC are read from the reply
-    srv = _s.socket(_s.AF_INET, _s.SOCK_DGRAM)
-    srv.bind(("127.0.0.1", 0))
-    port = srv.getsockname()[1]
-    name = b"STUDENT1".ljust(15) + b"\x00" + b"\x04\x00"
-    reply = b"\x13\x37\x84\x00" + b"\x00" * 8 + b"\x20" + b"CKAAAA" + b"A" * 26 + b"\x00\x00\x21\x00\x01" + b"\x00" * 6 + b"\x01" + name + bytes.fromhex("2cea7f2834d6")
-    def serve():
-        srv.settimeout(3)
-        _, addr = srv.recvfrom(512)
-        srv.sendto(reply, addr)
-    t = _th.Thread(target=serve, daemon=True); t.start()
-    real = _s.socket.sendto
-    monkeypatch.setattr(_s.socket, "sendto", lambda self, d, a: real(self, d, ("127.0.0.1", port) if a[1] == 137 else a))
-    assert network.netbios("127.0.0.1", 2) == ("STUDENT1", "2c:ea:7f:28:34:d6")
-    srv.close()
-
-
-def test_store_assets_keeps_earlier_ports_and_names_managed(client, admin):
-    from app import db, ops
-    db.insert("devices", name="STUDENT9", address="10.200.0.109", os_family="windows", protocol="winrm", status="online")
-    ops.store_assets([{"address": "10.200.0.109", "ports": [5985, 5986], "os_guess": "Windows", "hostname": ""}])
-    ops.store_assets([{"address": "10.200.0.109", "ports": [], "os_guess": "Unknown", "hostname": ""}])
-    row = db.one("SELECT * FROM net_assets WHERE address='10.200.0.109'")
-    assert row["ports"] == "[5985, 5986]" and row["os_guess"] == "Windows" and row["hostname"] == "STUDENT9"
-
-
-def test_osbackup_commands_and_destinations(client, admin, tmp_path, monkeypatch):
-    from app import osbackup, serverops
-    cmd = osbackup.wbadmin_command("E:", ["C:", "D:"])
-    assert cmd[:3] == ["wbadmin", "start", "backup"] and "-backupTarget:E:" in cmd and "-allCritical" in cmd and "-systemState" in cmd and "-include:C:,D:" in cmd
-    assert "-backupTarget:\\\\nas\\bk" in osbackup.wbadmin_command("\\\\nas\\bk\\", ["C:"])
-    assert osbackup.valid_win_target("E:") and osbackup.valid_win_target("\\\\nas\\bk") and not osbackup.valid_win_target("C:\\x;calc")
-    t = osbackup.tar_command(["/proc", "/tmp"], ["/", "/boot"], ["--xattrs"])
-    assert t[:2] == ["tar", "-C"] and "--one-file-system" in t and "--exclude=proc" in t and t[-2:] == [".", "boot"] and "--xattrs" in t
-    # at least one destination is required, each is optional
-    pol = {"enabled": True, "local_dir": str(tmp_path / "x"), "keep_last": 3, "scope": "custom", "items": ["database"], "passphrase": ""}
-    r = client.put("/api/server/backups/policy", headers=admin, json={**pol, "local_enabled": False})
-    assert r.status_code == 400 and "where backups go" in r.text
-    # remote only: nothing stays on this server
-    monkeypatch.setattr(serverops, "_open_sftp", lambda rem: (_ for _ in ()).throw(serverops.UserError("no sftp in tests")))
-    cid = client.post("/api/credentials", headers=admin, json={"name": "sftp", "kind": "ssh_password", "username": "u", "password": "pw"})
-    assert cid.status_code in (200, 201), cid.text
-    rem = {"enabled": True, "host": "10.0.0.5", "port": 22, "path": "/bk", "credential_id": cid.json()["id"]}
-    assert client.put("/api/server/backups/policy", headers=admin, json={**pol, "local_enabled": False, "remote": rem}).status_code == 200
-    r = client.post("/api/server/backups/run", headers=admin)
-    assert r.status_code == 400 and "nothing is kept on this server" in r.text
-    assert not list((tmp_path / "x").glob("itcenteral-backup-*"))
-    # Windows needs an image target when the operating system is part of the backup
-    monkeypatch.setattr(osbackup, "SYSTEM", "Windows")
-    bad = client.put("/api/server/backups/policy", headers=admin, json={**pol, "scope": "full", "passphrase": "long enough pass"})
-    assert bad.status_code == 400 and "image target" in bad.text
-
-
-def test_linux_system_archive_roundtrip(tmp_path, monkeypatch):
-    import platform, tarfile
-    import pytest as _p
-    if platform.system() != "Linux":
-        _p.skip("Linux only")
-    from app import osbackup, serverops
-    import shutil, tempfile
+def test_sealed_archives_and_decrypt_script(client, admin, tmp_path, monkeypatch):
+    import shutil, importlib.util, getpass, sys as _sys
     from pathlib import Path as _P
-    src = _P(tempfile.mkdtemp(dir=str(_P(__file__).resolve().parent)))  # not under /tmp, which a system archive skips
-    _p.importorskip("tarfile")
-    (src / "etc").mkdir(parents=True)
-    (src / "etc" / "hostname").write_text("box\n")
-    (src / "tmp").mkdir()
-    (src / "tmp" / "skipme").write_text("x")
-    monkeypatch.setattr(osbackup, "SYSTEM", "Linux")
-    monkeypatch.setattr(osbackup, "_mounts", lambda: [str(src)])
-    monkeypatch.setattr(osbackup, "is_elevated", lambda: True)
-    out = osbackup.capture_image(tmp_path / "out", "itcenteral-backup-20261209-010101", "", 3, [str(src / "tmp")], lambda m: None)
-    assert out.name == "itcenteral-backup-20261209-010101-os.tar.gz"
-    with tarfile.open(out) as tf:
-        names = tf.getnames()
-    shutil.rmtree(src, ignore_errors=True)
-    assert any(n.endswith("etc/hostname") for n in names) and not any("skipme" in n for n in names)
-    # retention removes a data archive and its operating-system file together
-    files = [("itcenteral-backup-20261201-000000.zip", 1.0), ("itcenteral-backup-20261201-000000-os.tar.gz", 1.0),
-             ("itcenteral-backup-20261208-000000.zip", 9.0), ("itcenteral-backup-20261208-000000-os.tar.gz", 9.0)]
-    assert sorted(serverops._expire_sets(files, {"keep_last": 1, "keep_days": 0})) == ["itcenteral-backup-20261201-000000-os.tar.gz", "itcenteral-backup-20261201-000000.zip"]
-
-
-def test_standalone_decrypt_script(tmp_path, monkeypatch):
-    import importlib.util, getpass, sys as _sys
-    from pathlib import Path as _P
-    from app import serverops
+    if shutil.which("bash") is None:
+        import pytest; pytest.skip("needs bash")
+    assert client.put("/api/server/backups/storage", headers=admin, json={"passphrase": "pass phrase 2"}).json()["passphrase_set"]
+    src = tmp_path / "s"; src.mkdir(); (src / "x.txt").write_text("secret")
+    pid = _plan(client, admin, items=[str(src)], dest=str(tmp_path / "d2")).json()["id"]
+    from app import backups
+    backups.run_plan(pid, "pytest")
+    sealed = [f for f in (tmp_path / "d2").iterdir() if f.name.endswith(".itcbak")]
+    assert sealed and not [f for f in (tmp_path / "d2").iterdir() if f.name.endswith(".tar.gz")]
     spec = importlib.util.spec_from_file_location("itcbak", _P(__file__).resolve().parents[1] / "scripts" / "itcbak.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    plain = tmp_path / "a.tar.gz"
-    plain.write_bytes(b"hello world" * 1000)
-    sealed = tmp_path / "a.tar.gz.itcbak"
-    serverops._seal_file(plain, sealed, "pass phrase 2")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     monkeypatch.setattr(getpass, "getpass", lambda *_: "pass phrase 2")
-    monkeypatch.setattr(_sys, "argv", ["itcbak.py", str(sealed), str(tmp_path / "out.tar.gz")])
+    monkeypatch.setattr(_sys, "argv", ["itcbak.py", str(sealed[0]), str(tmp_path / "out.tar.gz")])
     mod.main()
-    assert (tmp_path / "out.tar.gz").read_bytes() == plain.read_bytes()
+    import tarfile
+    with tarfile.open(tmp_path / "out.tar.gz") as t:
+        assert any(m.name.endswith("x.txt") for m in t.getmembers())
+    client.put("/api/server/backups/storage", headers=admin, json={"clear_passphrase": True})
+
+
+def test_uptime_forgets_deleted_monitors(client, admin):
+    from app import serverops, db
+    mid = client.post("/api/network/monitors", headers=admin, json={"name": "Web server", "kind": "http", "target": "http://127.0.0.1:9/"}).json()["id"]
+    serverops.log_status("monitor", mid, "Web server", "up")
+    assert any(r["name"] == "Web server" for r in client.get("/api/server/uptime", headers=admin).json()["items"])
+    client.delete(f"/api/network/monitors/{mid}", headers=admin)
+    assert not any(r["name"] == "Web server" for r in client.get("/api/server/uptime", headers=admin).json()["items"])
+    assert not db.one("SELECT 1 FROM uptime_log WHERE kind='monitor' AND ref=?", (mid,))

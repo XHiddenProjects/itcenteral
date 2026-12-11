@@ -319,16 +319,13 @@ def plugin_asset(pid: str, rel: str):
 def live_get(user: dict = Depends(require("technician"))):
     cfg = live.config()
     return {"config": cfg, "status": live.status(), "auto_ranges": live.auto_ranges(),
-            "enroll": {"enabled": bool(db.get_setting("enroll_token_hash"))}}
+            }
 
 
 class LiveIn(BaseModel):
     enabled: bool = False
     interval_s: int = Field(120, ge=30, le=86400)
     ranges: list[str] = Field(default_factory=list, max_length=20)
-    auto_add: bool = False
-    cred_unix: Optional[int] = None
-    cred_windows: Optional[int] = None
 
 
 @router.put("/live")
@@ -336,13 +333,8 @@ def live_put(body: LiveIn, user: dict = Depends(require("admin"))):
     from . import network
     for r in body.ranges:
         network.parse_scope(r)
-    if body.auto_add and not (body.cred_unix or body.cred_windows):
-        raise HTTPException(400, "Pick at least one credential to use for automatically added devices")
-    for cid in (body.cred_unix, body.cred_windows):
-        if cid and not db.one("SELECT 1 FROM credentials WHERE id=?", (cid,)):
-            raise HTTPException(400, "Credential not found")
     db.set_setting("live_discovery", body.model_dump())
-    log(user, "live_discovery", "on" if body.enabled else "off", f"auto_add={body.auto_add}")
+    log(user, "live_discovery", "on" if body.enabled else "off")
     return {"ok": True}
 
 
@@ -351,14 +343,6 @@ def live_run(user: dict = Depends(require("technician"))):
     from . import ops
     log(user, "live_run")
     return {"task_id": ops.submit("live_discovery", "network", lambda lg: (live.tick(force=True), lg(f"Found {live.status()['found']} host(s) in {', '.join(live.status()['ranges']) or 'no ranges'}"))[-1], user["username"])}
-
-
-@router.post("/enroll/token")
-def enroll_token(user: dict = Depends(require("admin"))):
-    tok = "enr_" + secrets.token_urlsafe(24)
-    db.set_setting("enroll_token_hash", hashlib.sha256(tok.encode()).hexdigest())
-    log(user, "enroll_token_rotate")
-    return {"token": tok}
 
 
 def _lan_ips() -> list[str]:
@@ -417,36 +401,6 @@ def enroll_urls(request: Request, user: dict = Depends(require("admin"))):
             urls.append(u)
     loop = config.HOST in ("127.0.0.1", "localhost", "::1")
     return {"urls": urls, "base": urls[0], "listens_on_loopback": loop, "tls": scheme == "https", "port": config.PORT}
-
-
-@router.delete("/enroll/token")
-def enroll_disable(user: dict = Depends(require("admin"))):
-    db.run("DELETE FROM settings WHERE key='enroll_token_hash'")
-    log(user, "enroll_disabled")
-    return {"ok": True}
-
-
-class EnrollIn(BaseModel):
-    token: str = Field(max_length=100)
-    name: str = Field(min_length=1, max_length=100)
-    os_family: Literal["windows", "linux", "macos"]
-    tls_sha256: Optional[str] = Field(None, pattern=r"^[0-9A-Fa-f]{64}$")   # Windows: fingerprint of the WinRM certificate the script just created
-    winrm_port: Optional[int] = Field(None, ge=1, le=65535)
-
-
-@router.post("/enroll")
-def enroll(body: EnrollIn, request: Request):
-    ip = request.client.host if request.client else "?"
-    security.throttle_check("enroll:" + ip)
-    want = db.get_setting("enroll_token_hash")
-    if not want or not secrets.compare_digest(hashlib.sha256(body.token.encode()).hexdigest(), want):
-        security.throttle_fail("enroll:" + ip)
-        raise HTTPException(403, "Invalid enrolment token")
-    if not re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
-        raise HTTPException(400, "Enrolment needs an IPv4 source address")
-    res = live.enroll(ip, body.name, body.os_family, (body.tls_sha256 or "").lower() or None, body.winrm_port)
-    db.audit("enroll", "device_enroll", body.name, ip, ip)
-    return res
 
 
 # --------------------------------------------------------------------------- mobile (Android / iOS)

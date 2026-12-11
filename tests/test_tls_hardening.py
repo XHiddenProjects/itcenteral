@@ -145,18 +145,6 @@ def test_own_validation_messages_still_shown(client, tech):
     assert r.status_code == 400 and "Public ranges are blocked" in r.json()["detail"]
 
 
-def test_connector_errors_are_sanitized(monkeypatch):
-    import paramiko
-    from app import connectors
-
-    class FakeClient:
-        def set_missing_host_key_policy(self, p): pass
-        def connect(self, **k): raise paramiko.SSHException("internal banner /etc/ssh/secret_key failure")
-    monkeypatch.setattr(connectors.paramiko, "SSHClient", lambda: FakeClient())
-    dev = {"id": 1, "address": "10.0.0.1", "port": 22, "os_family": "linux", "protocol": "ssh"}
-    with pytest.raises(connectors.ConnectError) as ei:
-        connectors.SSHConnector(dev, {"kind": "ssh_password", "username": "u", "password": "p"})
-    assert "secret_key" not in str(ei.value) and "SSH connection failed" in str(ei.value)
 
 
 def test_ad_and_update_errors_are_sanitized(monkeypatch):
@@ -187,7 +175,7 @@ def test_public_message_only_shows_own_error_types():
     from app.errors import PublicError, UserError, public_message
     from app import ad, connectors, updater
     assert public_message(UserError("Invalid host")) == "Invalid host"
-    assert public_message(connectors.ConnectError("SSH authentication failed")) == "SSH authentication failed"
+    assert public_message(connectors.ConnectError("The agent is offline")) == "The agent is offline"
     assert public_message(ad.ADError("User x not found")) == "User x not found"
     assert public_message(updater.UpdateError("Already up to date")) == "Already up to date"
     assert issubclass(UserError, ValueError) and issubclass(UserError, PublicError)

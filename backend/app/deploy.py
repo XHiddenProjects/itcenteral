@@ -1,4 +1,4 @@
-"""Agentless application deployment: install / update / uninstall packages across mixed-OS fleets.
+"""Application deployment through the agent: install / update / uninstall packages across mixed-OS fleets.
 
 A package carries one definition per OS family, e.g.
   {"windows": {"type": "msi", "url": "https://...", "sha256": "...", "args": "/qn /norestart"},
@@ -264,7 +264,7 @@ def redeem_link(tok: str, client_ip: str):
 
 
 def build_command(fam: str, d: dict, action: str, remote: str | None = None, link: str | None = None) -> str:
-    """remote = path the file was copied to over SFTP (Linux/macOS); link = one-time download URL (Windows)."""
+    """remote = path the file was copied to by the agent (Linux/macOS); link = one-time download URL the agent fetches from."""
     t = d["type"]
     if fam == "windows":
         if t in ("msi", "exe"):
@@ -357,15 +357,14 @@ def _run_one(dep_id: int, run_id: int, device: dict, defs: dict, action: str) ->
         if uploaded:
             if not file_path(d["file"]).is_file():
                 raise UserError("The uploaded installer is no longer on the server. Edit the package and upload it again.")
-            if fam == "windows":
-                link = make_link(d["file"], device)
-            else:
+            link = make_link(d["file"], device)
+            if fam != "windows":
                 remote = f"/tmp/od_{uuid.uuid4().hex[:12]}{FILE_EXT[d['type']]}"
         cmd = build_command(fam, d, action, remote=remote, link=link)
+        if remote:   # the agent downloads the installer from this server (one-time link); the command verifies its SHA-256 before installing
+            cmd = f"curl -fsSLk -o {shlex.quote(remote)} {shlex.quote(link)} && chmod 600 {shlex.quote(remote)} || exit 4\n" + cmd
         c = connectors.connect(device)
         try:
-            if remote:
-                c.put(file_path(d["file"]), remote)
             r = c.run(cmd, timeout=1800, sudo=True)
         finally:
             c.close()

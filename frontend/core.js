@@ -9,6 +9,10 @@ const $$ = OD.$$ = (s, r = document) => [...r.querySelectorAll(s)];
 
 /* ---------- icons ---------- */
 const IC = {
+  'tb-underline': '<path d="M6 4v7a6 6 0 0 0 12 0V4"/><path d="M4 21h16"/>',
+  'tb-strike': '<path d="M4 12h16"/><path d="M16 6.5C15 5 13.7 4.5 12 4.5c-2.5 0-4 1.3-4 3 0 1.4 1 2.3 3 3"/><path d="M8 17.5c1 1.5 2.5 2 4.2 2 2.5 0 4-1.2 4-3 0-.7-.2-1.2-.6-1.7"/>',
+  'tb-center': '<path d="M4 6h16M7 12h10M5 18h14"/>',
+  'tb-para': '<path d="M13 4v16M17 4v16M13 4H9.500a4.500 4.500 0 0 0 0 9H13"/>',
   dashboard: '<rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/>',
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
   phone: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/>',
@@ -63,6 +67,7 @@ OD.has = priv => !!OD.me && (OD.me.privs || []).includes(priv);
 /* ---------- API ---------- */
 let token = null;
 try { token = sessionStorage.getItem('od_token'); } catch (e) { /* storage blocked */ }
+OD.token = () => token;
 OD.setToken = t => { token = t; try { t ? sessionStorage.setItem('od_token', t) : sessionStorage.removeItem('od_token'); } catch (e) { /* ignore */ } };
 OD.hasToken = () => !!token;
 const docUnlock = {}; // per-browser-session unlock tokens for protected docs: {"space:3": token}

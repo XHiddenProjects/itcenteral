@@ -1,13 +1,15 @@
 # ITCenteral
 
-Agentless IT operations console for mixed **Windows (incl. Server)**, **Linux** and **macOS** fleets.
-Nothing is installed on managed machines: ITCenteral talks **WinRM** to Windows and **SSH** to Linux/macOS.
+Self-hosted IT operations console for mixed **Windows (incl. Server)**, **Linux** and **macOS** fleets, plus Android and iOS/iPadOS devices.
+Each managed computer runs a small **agent** that connects *out* to ITCenteral (no inbound ports, no WinRM, no SSH). Download the agent installer for each operating system from the **Agents** page.
 
 | Area | What it does |
 |---|---|
 | **Inventory** | Hardware, OS, network, disks, installed software, hotfixes, services, features. CSV exports. |
 | **Vulnerabilities** | Linux package CVEs via [OSV.dev](https://osv.dev) (Debian, Ubuntu, Alpine, Rocky, AlmaLinux) enriched with the CISA **Known Exploited** catalogue; pending Windows/macOS OS updates; end-of-life OS detection; misconfiguration findings. |
 | **Compliance & MDM** | 36 CIS-inspired baseline checks (13 Windows, 13 Linux, 10 macOS), policies scoped by OS/tag, optional auto-remediation of safe fixes. |
+| **Agents** | One-click installers for Windows, Linux and macOS (self-enrolling, auto-updating), an iOS/iPadOS web-clip profile and an Android install link; enrolment keys, revoke, update and uninstall from the console. |
+| **Backups** | Windows-Server-Backup-style plans for this server or any agent computer: entire server (bare-metal), volumes, or files and folders; weekday/time or interval schedules; local disk, network share or ITCenteral server; retention; restore and recovery guide. |
 | **Server management** | Services, processes, logs, disks, ports, users, OS updates, reboot/shutdown, audited admin-only script runner. |
 | **Deployment** | Install/update/uninstall across the fleet: MSI/EXE (URL + mandatory SHA-256), Chocolatey, winget, apt/dnf/zypper/apk, macOS PKG/Homebrew, custom scripts. Per-device results. |
 | **Helpdesk** | Tickets (priority, status, device link, comments), knowledge base, optional public request portal. |
@@ -40,21 +42,18 @@ By default the server binds to `127.0.0.1`. Set `ITCENTERAL_HOST=0.0.0.0` only b
 
 ## What is in the box
 
-Dashboard and visualisers, devices and network map, vulnerabilities, compliance and MDM (Windows, Linux, macOS, Android, iOS), helpdesk, deployment (from a URL **or an uploaded installer file**), Active Directory, jobs, a documentation builder (Markdown, HTML and BBCode editors with Prism syntax highlighting, Mermaid, password-protected spaces, optional public publishing at `/docs/<space>`), custom roles and privileges, automated and manual workflows (scheduled by weekday and time), a **Server** page (uptime, backups with retention, certificate expiry and renewal, multi-device terminal), 23 interface languages (auto-detected; see `docs/LANGUAGES.md`), MFA and API keys, and plugins with hooks, themes, routes and a built-in GPS & anti-theft map ([docs/PLUGINS.md](docs/PLUGINS.md)). Pages use clean URLs such as `/devices/12`; the customer portal is at `/portal`. Host, port and TLS are configurable in **Settings → Server**.
+Dashboard and visualisers, devices and network map, vulnerabilities, compliance and MDM (Windows, Linux, macOS, Android, iOS), helpdesk, deployment (from a URL **or an uploaded installer file**), Active Directory, jobs, a documentation builder (Markdown, HTML and BBCode editors with Prism syntax highlighting, Mermaid, password-protected spaces, optional public publishing at `/docs/<space>`), custom roles and privileges, automated and manual workflows (scheduled by weekday and time), a **Server** page (uptime, backup plans and recovery, certificate expiry and renewal, multi-device terminal), 23 interface languages (auto-detected; see `docs/LANGUAGES.md`), MFA and API keys, and plugins with hooks, themes, routes and a built-in GPS & anti-theft map ([docs/PLUGINS.md](docs/PLUGINS.md)). Pages use clean URLs such as `/devices/12`; the customer portal is at `/portal`. Host, port and TLS are configurable in **Settings → Server**.
 
-## Preparing targets
+## Adding computers (agents)
 
-**Windows** – enable WinRM over HTTPS (production: use a CA-issued certificate / GPO):
-```powershell
-Enable-PSRemoting -Force
-$c = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME -CertStoreLocation Cert:\LocalMachine\My
-New-Item WSMan:\LocalHost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $c.Thumbprint -Force
-New-NetFirewallRule -DisplayName "WinRM HTTPS" -Direction Inbound -LocalPort 5986 -Protocol TCP -Action Allow
-```
-Use a dedicated admin account (local or domain). Self-signed certs need "Allow self-signed certificate" on the device (lab only).
+1. Open **Agents**, set the address computers should use to reach ITCenteral, and download the installer for the computer's OS:
+   * **Windows** – `itcenteral-agent-windows.ps1` (right-click → *Run with PowerShell*; it asks for administrator rights, installs a scheduled task running as SYSTEM and adds an outbound firewall rule).
+   * **Linux** – `sudo sh itcenteral-agent-linux.sh` (systemd service, or cron where systemd is absent).
+   * **macOS** – double-click `itcenteral-agent-macos.command` (LaunchDaemon).
+   * **iPhone / iPad** – open the link on the device and install the web-clip profile. **Android** – scan the QR code and install the page.
+2. The computer appears under **Devices** within a minute. Agents update themselves when the server is updated.
 
-**Linux** – SSH enabled, a dedicated user (key auth recommended) with `sudo`. **macOS** – System Settings → General → Sharing → Remote Login, with an admin user.
-SSH host keys are pinned on first connect; a changed key is refused until an admin resets it.
+Installers contain a short-lived enrolment key: share them only with computers you manage, and revoke keys on the Agents page. Mobile devices check in only while the app or page is used; they cannot be sent commands.
 
 ## Security model
 
@@ -62,17 +61,19 @@ SSH host keys are pinned on first connect; a changed key is refused until an adm
 * Passwords hashed with scrypt; sessions are signed JWTs; login throttling per user and IP; strict CSP and security headers; all remote data is HTML-escaped in the UI.
 * Credentials are encrypted at rest (Fernet) and never returned by the API. Back up `vault.key` with the database.
 * Management commands are fixed templates with validated, quoted parameters. Deployments require https URLs and SHA-256. Every mutating action is audit-logged.
-* **The service account ITCenteral uses is effectively root/Administrator on every managed machine.** Treat the ITCenteral host accordingly: HTTPS, network ACLs, strong admin passwords, least-privilege AD delegation.
+* **The agent runs as SYSTEM/root, so ITCenteral administrators are effectively administrators of every managed machine.** Treat the ITCenteral host accordingly: HTTPS, network ACLs, strong admin passwords, least-privilege AD delegation. Agents authenticate with per-computer tokens stored hashed; see [SECURITY.md](SECURITY.md).
 
 ## Honest limits
 
 * **Languages:** 23 packs ship and they cover navigation and common controls, not every sentence; untranslated text stays English. Packs can be added as files (`docs/LANGUAGES.md`).
 * **Firewall:** installers open TCP 8787 only on the default port; if you change the port, open it yourself. Active Directory account creation and password changes need LDAPS.
 * **Vulnerability matching** against package databases covers the Linux distros listed above. Windows and macOS rely on pending-update detection, EOL data and configuration checks, not per-application CVE matching. The bundled EOL table needs periodic updates.
-* **MDM** here is agentless baseline management over SSH/WinRM. It is not Apple/Windows MDM protocol enrolment (APNs push, DEP/ABM, configuration-profile delivery, remote wipe).
+* **MDM** here is agent-based baseline management. It is not Apple/Windows MDM protocol enrolment (APNs push, DEP/ABM, configuration-profile delivery, remote wipe).
 * The TLS certificate checker only negotiates TLS 1.2 or newer. A server that offers nothing newer than TLS 1.1 shows up as a failed handshake ("may only support TLS older than 1.2") rather than a certificate report, which is itself a finding.
-* SNMP is v1/v2c only. Kerberos WinRM needs `krb5` on the ITCenteral host. Password resets need LDAPS.
-* Windows `winget` generally does not work from non-interactive remote sessions; prefer MSI/Chocolatey.
+* SNMP is v1/v2c only. Password resets need LDAPS.
+* Windows `winget` generally does not work from the agent's SYSTEM session; prefer MSI/Chocolatey.
+* **Backups:** Windows images use `wbadmin` (needs Windows Server Backup and a dedicated drive or share; shares keep only the latest backup). Linux/macOS archives are crash-consistent file archives, not block images. The Windows agent, wbadmin/VSS paths and macOS were not run on real hardware by the author's test suite; test restores before relying on them.
+* **Mobile:** Android and iOS/iPadOS cannot run a push-command agent without an app-store app or an MDM; they check in only while the page is open.
 * Unsigned installers trigger SmartScreen/Gatekeeper warnings and macOS auto-update needs a signed build (see below).
 
 ## Releasing and updating
@@ -111,7 +112,7 @@ Optional signing secrets: `CSC_LINK`, `CSC_KEY_PASSWORD` (Windows/macOS certific
 ## Develop
 
 ```bash
-pip install -r backend/requirements-dev.txt && python -m pytest tests -q   # 70+ tests incl. a real SSH round-trip
+pip install -r backend/requirements-dev.txt && python -m pytest tests -q   # 120+ tests incl. a real agent enrolling and polling
 python scripts/build_backend.py                                           # frozen server -> build/backend
 cd electron && npm install && npm start                                   # desktop shell (uses frozen build if present)
 ```

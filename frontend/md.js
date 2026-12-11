@@ -246,7 +246,9 @@ MD.bbcode = src => {
   }
   out.push(esct(text.slice(i)));
   while (stack.length) out.push(stack.pop().end);
-  return out.join('').replace(/\n/g, '<br>').replace(/(<\/(?:pre|ul|ol|li|table|tr|blockquote|h[1-3]|details|div)>|<(?:ul|ol|table|tr)[^>]*>)<br>/g, '$1');
+  const pres = []; // code and diagrams keep their real new lines and tabs: hide them while line breaks become <br>
+  const html = out.join('').replace(/<pre[\s\S]*?<\/pre>/g, x => { pres.push(x); return '\u0000' + (pres.length - 1) + '\u0000'; });
+  return html.replace(/\n/g, '<br>').replace(/(<\/(?:pre|ul|ol|li|table|tr|blockquote|h[1-3]|details|div)>|<(?:ul|ol|table|tr)[^>]*>)<br>/g, '$1').replace(/\u0000(\d+)\u0000(?:<br>)?/g, (_, n) => pres[+n]);
 };
 /* the one entry point every page view uses: kind is markdown, html or bbcode (older pages without a kind are Markdown) */
 MD.docHtml = (src, kind) => kind === 'html' ? String(src || '') : kind === 'bbcode' ? MD.bbcode(src) : MD.render(src);
@@ -298,20 +300,20 @@ const TB_HTML = [['bold', 'Bold', t => wrap(t, '<strong>', '</strong>')], ['ital
   ['list', 'Bulleted list', t => insertAt(t, '<ul>\n\t<li>Item</li>\n\t<li>Item</li>\n</ul>')], ['1.', 'Numbered list', t => insertAt(t, '<ol>\n\t<li>Item</li>\n\t<li>Item</li>\n</ol>')], ['quote', 'Quote', t => wrap(t, '<blockquote>', '</blockquote>', 'Quote')],
   ['alert', 'Alert box', t => insertAt(t, '<div class="alert alert-note"><p class="alert-t">Note</p><p>Text</p></div>')], null,
   ['link', 'Link', t => wrap(t, '<a href="https://">', '</a>', 'link text')], ['image', 'Image (from this server or a data: image)', t => put(t, '<img src="/kb/dashboard.png" alt="Description">')],
-  ['grid', 'Table', t => insertAt(t, '<table>\n\t<thead><tr><th>Column A</th><th>Column B</th></tr></thead>\n\t<tbody><tr><td>Cell</td><td>Cell</td></tr></tbody>\n</table>')], ['—', 'Divider', t => insertAt(t, '<hr>')],
-  ['mermaid', 'Diagram (Mermaid)', t => insertAt(t, '<pre class="mermaid">\n' + DIAGRAMS.Flowchart + '\n</pre>')]];
+  ['grid', 'Table', t => insertAt(t, '<table>\n\t<thead><tr><th>Column A</th><th>Column B</th></tr></thead>\n\t<tbody><tr><td>Cell</td><td>Cell</td></tr></tbody>\n</table>')], ['—', 'Divider', t => insertAt(t, '<hr>')]];
 const TB_BB = [['bold', 'Bold', t => wrap(t, '[b]', '[/b]')], ['italic', 'Italic', t => wrap(t, '[i]', '[/i]')], ['underline', 'Underline', t => wrap(t, '[u]', '[/u]')], ['strike', 'Strikethrough', t => wrap(t, '[s]', '[/s]')], ['code', 'Inline code', t => wrap(t, '[code]', '[/code]', 'code')], null,
   ['H1', 'Heading 1', t => wrap(t, '[h1]', '[/h1]', 'Heading')], ['H2', 'Heading 2', t => wrap(t, '[h2]', '[/h2]', 'Heading')], ['H3', 'Heading 3', t => wrap(t, '[h3]', '[/h3]', 'Heading')], null,
   ['list', 'Bulleted list', t => insertAt(t, '[list]\n[*] Item\n[*] Item\n[/list]')], ['1.', 'Numbered list', t => insertAt(t, '[list=1]\n[*] Item\n[*] Item\n[/list]')], ['quote', 'Quote', t => wrap(t, '[quote]', '[/quote]', 'Quote')],
   ['alert', 'Alert box ([note] [tip] [warning] [important] [caution])', t => wrap(t, '[note]', '[/note]', 'Text')], null,
   ['link', 'Link', t => wrap(t, '[url=https://]', '[/url]', 'link text')], ['image', 'Image', t => put(t, '[img]/kb/dashboard.png[/img]')], ['color', 'Colour', t => wrap(t, '[color=red]', '[/color]')], ['center', 'Centre', t => wrap(t, '[center]', '[/center]')],
-  ['grid', 'Table', t => insertAt(t, '[table]\n[tr][th]Column A[/th][th]Column B[/th][/tr]\n[tr][td]Cell[/td][td]Cell[/td][/tr]\n[/table]')], ['—', 'Divider', t => insertAt(t, '[hr]')], ['spoiler', 'Spoiler', t => wrap(t, '[spoiler=Title]', '[/spoiler]', 'Hidden text')],
-  ['mermaid', 'Diagram (Mermaid)', t => insertAt(t, '[mermaid]\n' + DIAGRAMS.Flowchart + '\n[/mermaid]')]];
+  ['grid', 'Table', t => insertAt(t, '[table]\n[tr][th]Column A[/th][th]Column B[/th][/tr]\n[tr][td]Cell[/td][td]Cell[/td][/tr]\n[/table]')], ['—', 'Divider', t => insertAt(t, '[hr]')], ['spoiler', 'Spoiler', t => wrap(t, '[spoiler=Title]', '[/spoiler]', 'Hidden text')]];
 const TOOLBARS = { markdown: TB_MD, html: TB_HTML, bbcode: TB_BB };
 const CODE_FENCE = { markdown: (l, c) => '```' + l + '\n' + c + '\n```', html: (l, c) => `<pre><code class="language-${l || 'none'}">${esc(c)}</code></pre>`, bbcode: (l, c) => `[code${l ? '=' + l : ''}]\n${c}\n[/code]` };
+const DIAGRAM_FENCE = { markdown: d => '```mermaid\n' + d + '\n```', html: d => '<pre class="mermaid">\n' + esc(d) + '\n</pre>', bbcode: d => '[mermaid]\n' + d + '\n[/mermaid]' };
 const COMMON_LANGS = ['bash', 'powershell', 'batch', 'python', 'javascript', 'typescript', 'json', 'yaml', 'sql', 'markup', 'css', 'docker', 'diff', 'markdown', 'ini', 'toml', 'c', 'cpp', 'csharp', 'java', 'go', 'rust', 'php', 'ruby', 'lua', 'kotlin', 'swift', 'nginx', 'apacheconf', 'regex', 'xml-doc'];
 const KIND_NAME = { markdown: 'Markdown', html: 'HTML', bbcode: 'BBCode' };
-const bar = (kind) => TOOLBARS[kind].map((b, i) => b ? `<button type="button" class="btn ghost sm" title="${esc(b[1])}" aria-label="${esc(b[1])}" data-tb="${i}">${['bold', 'italic', 'code', 'link', 'list', 'quote', 'grid', 'image', 'underline', 'strike', 'color', 'center', 'spoiler', 'alert', 'mermaid', 'para'].includes(b[0]) ? icon({ bold: 'bold', italic: 'italic', code: 'code', link: 'link', list: 'list', quote: 'quote', grid: 'grid', image: 'image' }[b[0]] || 'file') : esc(b[0])}</button>` : '<span class="ed-sep" aria-hidden="true"></span>').join('');
+const TBI = { bold: 'bold', italic: 'italic', code: 'code', link: 'link', list: 'list', quote: 'quote', grid: 'grid', image: 'image', underline: 'tb-underline', strike: 'tb-strike', color: 'palette', center: 'tb-center', spoiler: 'eye', alert: 'alert', para: 'tb-para' };
+const bar = kind => TOOLBARS[kind].map((b, i) => b ? `<button type="button" class="btn ghost sm" title="${esc(b[1])}" aria-label="${esc(b[1])}" data-tb="${i}">${TBI[b[0]] ? icon(TBI[b[0]]) : esc(b[0])}</button>` : '<span class="ed-sep" aria-hidden="true"></span>').join('');
 
 /* a textarea with a line-number gutter, real Tab characters (Esc then Tab leaves the box) and indent/outdent of whole selections */
 function codeArea(ta, { onInput } = {}) {
@@ -343,7 +345,7 @@ MD.editor = (host, { value = '', onChange, mermaidTheme, readOnly, kind = 'markd
   host.replaceChildren();
   host.insertAdjacentHTML('beforeend', `<div class="ed"><div class="ed-bar" role="toolbar" aria-label="${KIND_NAME[kind]} formatting">${bar(kind)}
     <select data-cb aria-label="Insert a code block with syntax highlighting" style="width:auto;padding:3px 8px"><option value="">Code block…</option></select>
-    ${kind === 'markdown' ? `<select data-dg aria-label="Insert diagram" style="width:auto;padding:3px 8px">${diagramOpts()}</select>` : ''}<span class="grow"></span>
+    <select data-dg aria-label="Insert diagram" style="width:auto;padding:3px 8px">${diagramOpts()}</select><span class="grow"></span>
     <button type="button" class="btn ghost sm" data-vm="only-edit">Write</button><button type="button" class="btn ghost sm" data-vm="">Split</button><button type="button" class="btn ghost sm" data-vm="only-view">Preview</button></div>
     <div class="ed-split"><textarea class="ed-src" aria-label="${KIND_NAME[kind]} source" ${readOnly ? 'readonly' : ''}></textarea><div class="ed-prev md" aria-live="off"></div></div>
     <p class="hint ed-hint">${KIND_NAME[kind]} · Tab inserts a tab, Shift+Tab removes one, Esc then Tab leaves the box.</p></div>`);
@@ -369,7 +371,7 @@ MD.editor = (host, { value = '', onChange, mermaidTheme, readOnly, kind = 'markd
     const b = e.target.closest('[data-tb]'); if (b) { e.preventDefault(); const def = tb[+b.dataset.tb]; def && def[2](ta); }
     const v = e.target.closest('[data-vm]'); if (v) split.className = 'ed-split ' + v.dataset.vm;
   });
-  const dg = $('[data-dg]', host); if (dg) dg.addEventListener('change', e => { const k = e.target.value; if (k) insertAt(ta, '```mermaid\n' + DIAGRAMS[k] + '\n```'); e.target.value = ''; });
+  const dg = $('[data-dg]', host); if (dg) dg.addEventListener('change', e => { const k = e.target.value; if (k) insertAt(ta, DIAGRAM_FENCE[kind](DIAGRAMS[k])); e.target.value = ''; });
   paint();
   return { get: () => ta.value, set: v => { ta.value = v; ta.dispatchEvent(new Event('input')); }, focus: () => ta.focus(), refresh: paint, kind };
 };

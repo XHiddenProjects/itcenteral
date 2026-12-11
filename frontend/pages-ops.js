@@ -48,7 +48,7 @@ const dashPaint = (el, d) => {
 OD.routes.dashboard = { title: 'Dashboard', crumb: 'Overview', live: true, async render(el) { dashPaint(el, await api('/dashboard')); }, async live(el) { dashPaint(el, await api('/dashboard')); } };
 
 /* =========================================================== Devices */
-let DEVS = [], SEL = new Set(), CREDS = [];
+let DEVS = [], SEL = new Set();
 const devRow = d => `<tr class="click" data-act="dev-open" data-id="${d.id}">
   <td data-stop><input type="checkbox" data-item="dev" data-change="dev-sel" data-id="${d.id}" ${SEL.has(d.id) ? 'checked' : ''} aria-label="Select ${esc(d.name)}"></td>
   <td><div class="gap"><span class="dot ${esc(d.status)}" title="${esc(d.status)}"></span><b>${esc(d.name)}</b>${d.managed_by === 'auto' ? badge('auto-added', 'low') : ''}${d.last_error ? badge('error', 'fail') : ''}</div><div class="muted mono">${MOBILE(d.os_family) ? 'checks in via API' : esc(d.address)}${d.summary.mac ? ' · ' + esc(d.summary.mac) : ''}</div></td>
@@ -75,7 +75,7 @@ OD.routes.devices = { title: 'Devices', crumb: 'Inventory', live: true,
   async live() { if (OD.path()[1]) return; DEVS = await api('/devices'); const ids = new Set(DEVS.map(d => d.id)); SEL = new Set([...SEL].filter(i => ids.has(i))); paintDevices(); },
   async render(el, args) {
   if (args && args[0]) return OD.routes.device.render(el, args);
-  [DEVS, CREDS] = await Promise.all([api('/devices'), api('/credentials').catch(() => [])]);
+  DEVS = await api('/devices');
   SEL = new Set();
   el.innerHTML = `<div class="toolbar">
     <input id="dq" data-live="dev-filter" placeholder="Search name, IP, tag, serial…" aria-label="Search devices">
@@ -116,8 +116,8 @@ Object.assign(OD.acts, {
   'dev-import': () => OD.modal({ title: 'Import devices from CSV', ok: 'Import', body: `<p class="hint">Columns: <code>name,address,os_family,tags,role,credential</code>. os_family is windows, linux, macos, android or ios (mobile rows need no address). credential is the saved credential's name. Every row is checked first; nothing is imported if any row is invalid.</p><label class="f"><span>CSV file</span><input type="file" id="csvf" accept=".csv,text/csv"></label>`,
     onOk: async el => {
       const f = $('#csvf', el).files[0]; if (!f) throw new Error('Choose a file');
-      const rows = parseCsv(await f.text()); const byName = Object.fromEntries(CREDS.map(c => [c.name, c.id]));
-      const out = rows.map(r => ({ name: r.name || r.address, address: r.address, os_family: (r.os_family || '').toLowerCase(), tags: r.tags || '', role: r.role || 'workstation', credential_id: byName[r.credential] || null }));
+      const rows = parseCsv(await f.text());
+      const out = rows.map(r => ({ name: r.name || r.address, address: r.address, os_family: (r.os_family || '').toLowerCase(), tags: r.tags || '', role: r.role || 'workstation' }));
       if (!out.length) throw new Error('No rows found');
       const res = await api('/devices/bulk', { method: 'POST', body: out }); OD.toast(`Imported ${res.imported} devices`, 'ok'); OD.render();
     } }),
@@ -138,34 +138,25 @@ function parseCsv(text) {
 }
 
 function deviceModal(d) {
-  const credOpts = [['', '— none —'], ...CREDS.map(c => [c.id, `${c.name} (${c.kind})`])];
-  const protoFor = os => os === 'windows' ? [['winrm-https', 'WinRM over HTTPS (5986) — recommended'], ['winrm', 'WinRM over HTTP (5985)']] : MOBILE(os) ? [['mobile', 'Check-in API (no direct connection)']] : [['ssh', 'SSH (22)']];
-  const v = d || { os_family: 'linux', protocol: 'ssh', use_sudo: 1, role: 'workstation' };
-  const parts = os => MOBILE(os) ? `<div class="banner">${icon('phone')}<div>Phones and tablets are not contacted. After adding it, create a check-in token on the device page and let your MDM or script report posture to <code>/api/mobile/checkin</code>.</div></div>` : `<div class="row2">${field('Address (IP or DNS)', 'address', { value: v.address, req: true, v: 'host', ph: 'host.example.com or 10.0.0.5' })}${field('Port (optional)', 'port', { value: v.port || '', type: 'number', ph: 'default', v: 'port' })}</div><div class="row2">${field('Credential', 'credential_id', { value: v.credential_id || '', opts: credOpts })}<div></div></div>`;
+  const v = d || { os_family: 'linux', role: 'workstation' };
+  const parts = os => MOBILE(os) ? `<div class="banner">${icon('phone')}<div>Phones and tablets are not contacted. After adding it, create a check-in token on the device page, or use Agents → iPhone / iPad profile or Android link.</div></div>`
+    : `${field('Address (IP or DNS, optional)', 'address', { value: v.address && !/^pending-/.test(v.address) ? v.address : '', v: 'host', ph: 'filled in automatically when the agent enrols' })}<div class="banner">${icon('shield')}<div>The computer becomes manageable once the agent is installed on it: download the installer for its operating system on the <a href="/agents">Agents</a> page. An agent that enrols with the same name attaches to this entry.</div></div>`;
   const m = OD.modal({ title: d ? 'Edit device' : 'Add device', ok: d ? 'Save' : 'Add device', body: `
     <div class="row2">${field('Name', 'name', { value: v.name, req: true, v: 'max:100' })}${field('Operating system', 'os_family', { value: v.os_family, opts: [['windows', 'Windows / Windows Server'], ['linux', 'Linux'], ['macos', 'macOS'], ['android', 'Android'], ['ios', 'iOS / iPadOS']] })}</div>
     <div id="dm-parts">${parts(v.os_family)}</div>
-    <div class="row2"><div id="proto-wrap">${field('Protocol', 'protocol', { value: v.protocol, opts: protoFor(v.os_family) })}</div>${field('Role', 'role', { value: v.role, opts: ['workstation', 'laptop', 'server', 'domain-controller', 'hypervisor', 'database', 'phone', 'tablet', 'other'] })}</div>
-    ${field('Tags (comma separated)', 'tags', { value: v.tags })}
-    <div id="dm-opts">${MOBILE(v.os_family) ? '' : field('Use sudo for privileged reads (Linux/macOS)', 'use_sudo', { type: 'checkbox', value: v.use_sudo }) + field('Skip WinRM certificate checks entirely (insecure; normally not needed — the certificate is pinned automatically)', 'allow_insecure_tls', { type: 'checkbox', value: v.allow_insecure_tls })}</div>
+    <div class="row2">${field('Role', 'role', { value: v.role, opts: ['workstation', 'laptop', 'server', 'domain-controller', 'hypervisor', 'database', 'phone', 'tablet', 'other'] })}${field('Tags (comma separated)', 'tags', { value: v.tags })}</div>
     ${field('Notes', 'notes', { type: 'textarea', value: v.notes, rows: 2 })}`,
   onOk: async el => {
-    const f = OD.formData(el);
-    const body = { ...f, address: f.address || '', port: f.port ? +f.port : null, credential_id: f.credential_id ? +f.credential_id : null };
+    const f = OD.formData(el); const body = { ...f, address: f.address || '' };
     if (d) { await api('/devices/' + d.id, { method: 'PUT', body }); OD.toast('Device saved', 'ok'); OD.render(); }
     else { const r = await api('/devices', { method: 'POST', body }); OD.toast('Device added', 'ok'); OD.go('/devices/' + r.id); }
   } });
-  $('[name=os_family]', m.el).addEventListener('change', e => {
-    const os = e.target.value;
-    $('#dm-parts', m.el).innerHTML = parts(os); $('#proto-wrap', m.el).innerHTML = field('Protocol', 'protocol', { opts: protoFor(os) });
-    $('#dm-opts', m.el).innerHTML = MOBILE(os) ? '' : field('Use sudo for privileged reads (Linux/macOS)', 'use_sudo', { type: 'checkbox', value: true });
-  });
+  $('[name=os_family]', m.el).addEventListener('change', e => { $('#dm-parts', m.el).innerHTML = parts(e.target.value); });
 }
 
 /* =========================================================== Device detail */
 let D = null, DTAB = 'overview', DOUT = '';
 OD.routes.device = { title: 'Device', crumb: 'Devices', nav: 'devices', async render(el, [id]) {
-  if (!CREDS.length) CREDS = await api('/credentials').catch(() => []);
   D = await api('/devices/' + id); DTAB = 'overview'; DOUT = '';
   $('#page-title').textContent = D.name; document.title = D.name + ' · ITCenteral';
   const crit = (await api('/devices/' + id + '/findings')).filter(f => f.status === 'open');
@@ -173,7 +164,7 @@ OD.routes.device = { title: 'Device', crumb: 'Devices', nav: 'devices', async re
   el.innerHTML = `<div class="toolbar">
       <a class="btn ghost sm" href="/devices" aria-label="Back to devices">${icon('chevron').replace('<svg class="i"', '<svg class="i" style="transform:rotate(180deg)"')}</a><span class="dot ${esc(D.status)}"></span><b style="font-size:1.15rem">${esc(D.name)}</b>${badge(osName(D.os_family), 'unknown')}<span class="muted mono">${MOBILE(D.os_family) ? 'mobile device' : esc(D.address)}${D.summary && D.summary.mac ? ' · ' + esc(D.summary.mac) : ''}</span>
       <span class="grow"></span>
-      ${OD.can('technician') ? (MOBILE(D.os_family) ? btn('Check-in token', 'd-mtoken', { icon: 'key', cls: 'primary' }) + btn('Edit posture', 'd-posture', { icon: 'edit' }) : btn('Test connection', 'd-test', { icon: 'check' }) + btn('Scan now', 'd-scan', { icon: 'refresh', cls: 'primary' })) + btn('Edit', 'd-edit', { icon: 'edit' }) : ''}
+      ${OD.can('technician') ? (MOBILE(D.os_family) ? btn('Check-in token', 'd-mtoken', { icon: 'key', cls: 'primary' }) + btn('Edit posture', 'd-posture', { icon: 'edit' }) : btn('Ping agent', 'd-test', { icon: 'check' }) + btn('Scan now', 'd-scan', { icon: 'refresh', cls: 'primary' })) + btn('Edit', 'd-edit', { icon: 'edit' }) : ''}
       ${OD.can('admin') ? btn('', 'd-del', { icon: 'trash', cls: 'danger', extra: 'title="Delete device" aria-label="Delete device"' }) : ''}
     </div>${errBanner(D)}<div id="dtabs"></div><div id="dpane"></div>`;
   paintDeviceTabs();
@@ -235,7 +226,7 @@ function paintMobile(p) {
     ${card('Compliance', `${OD.viz.gauge(D.compliance_score, 'baseline pass rate')}<p class="hint">Thresholds are set under Settings → Mobile. Devices report posture; ITCenteral cannot push settings, lock or wipe a phone.</p>`)}</div>`;
 }
 const POSTURE_BOOLS = [['passcode_set', 'Passcode set'], ['encrypted', 'Storage encrypted'], ['jailbroken', 'Rooted / jailbroken'], ['biometric', 'Biometrics enrolled'], ['auto_updates', 'Automatic updates'], ['find_my', 'Find My / Find Hub'], ['mdm_enrolled', 'MDM enrolled'], ['supervised', 'Supervised (iOS)'], ['play_protect', 'Play Protect (Android)'], ['unknown_sources', 'Unknown sources allowed (Android)'], ['developer_mode', 'Developer options on (Android)'], ['vpn_active', 'VPN active']];
-const connCard = () => card('Connection', `<dl class="kv"><dt>Protocol</dt><dd>${esc(D.protocol)}${D.port ? ':' + D.port : ''}</dd><dt>Credential</dt><dd>${esc((CREDS.find(c => c.id === D.credential_id) || {}).name || '—')}</dd><dt>${D.os_family === 'windows' ? 'TLS certificate' : 'Host key'}</dt><dd class="mono" style="overflow-wrap:anywhere">${esc(D.os_family === 'windows' ? (D.tls_pin ? 'SHA-256 ' + D.tls_pin : D.protocol === 'winrm-https' ? 'pinned automatically on first connect' : 'not used (plain WinRM)') : (D.host_key || 'pins on first connect'))}</dd><dt>Last seen</dt><dd>${fmt.date(D.last_seen)}</dd><dt>Last scan</dt><dd>${fmt.date(D.last_scan)}</dd><dt>Tags</dt><dd>${(D.tags || '').split(',').filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('') || '—'}</dd></dl>${(D.host_key || D.tls_pin) && OD.can('admin') ? `<div class="mt">${btn(D.os_family === 'windows' ? 'Trust new certificate' : 'Reset pinned host key', 'd-hostkey', { cls: 'sm' })}</div>` : ''}`);
+const connCard = () => { const g = D.agent || {}; return card('Agent', `<dl class="kv"><dt>Agent</dt><dd>${g.installed ? badge(g.online ? 'online' : 'offline', g.online ? 'ok' : 'fail') : badge('not installed', 'warn')}</dd><dt>Version</dt><dd>${esc(g.version || '—')}${g.outdated ? ' ' + badge('update available', 'warn') : ''}</dd><dt>Last contact</dt><dd>${g.last_seen ? fmt.date(g.last_seen) : '—'}</dd><dt>Last scan</dt><dd>${fmt.date(D.last_scan)}</dd><dt>Tags</dt><dd>${(D.tags || '').split(',').filter(Boolean).map(t => `<span class="tag">${esc(t)}</span>`).join('') || '—'}</dd></dl>${g.installed ? (g.outdated && OD.can('admin') ? `<div class="mt">${btn('Update agent', 'd-agent-update', { cls: 'sm', icon: 'refresh' })}</div>` : '') : `<div class="mt"><a class="btn sm primary" href="/agents">${icon('download')} Install the agent</a></div>`}`); };
 function paintSw() {
   const q = ($('#swq')?.value || '').toLowerCase(); const rows = (D.sw || []).filter(s => !q || (s.name + ' ' + s.publisher).toLowerCase().includes(q));
   $('#swn').textContent = `${rows.length} of ${D.sw.length}`;
@@ -262,7 +253,7 @@ Object.assign(OD.acts, {
   'sw-uninstall': el => swDo(el.dataset.id, 'uninstall'), 'sw-update': el => swDo(el.dataset.id, 'update'),
   'd-scan': () => scanDevice('full'),
   'd-test': async () => {
-    try { const r = await api(`/devices/${D.id}/test`, { method: 'POST' }); OD.toast('Connected: ' + r.hostname + (r.privilege_note ? ' — ' + r.privilege_note : ''), r.privilege === 'standard' ? 'err' : 'ok'); OD.render(); }
+    try { const r = await api(`/devices/${D.id}/test`, { method: 'POST' }); OD.toast('Agent answered from ' + r.hostname + ' in ' + r.latency_ms + ' ms (version ' + (r.agent_version || '?') + ')', 'ok'); OD.render(); }
     catch (e) { OD.toast(e.message, 'err'); OD.render(); }  // reload so the saved failure details show on the page
   },
   'd-mtoken': () => OD.confirm('Create a new check-in token? Any previous token for this device stops working.', async () => { const r = await api(`/devices/${D.id}/mobile-token`, { method: 'POST' });
@@ -273,7 +264,7 @@ Object.assign(OD.acts, {
       onOk: async m => { const f = OD.formData(m), body = {}; for (const [k, v] of Object.entries(f)) { if (v === '') continue; body[k] = v === 'true' ? true : v === 'false' ? false : k === 'lock_timeout_s' ? +v : v; } await api(`/devices/${D.id}/posture`, { method: 'PUT', body }); OD.toast('Posture saved', 'ok'); OD.render(); } }); },
   'd-edit': () => deviceModal(D),
   'd-del': () => OD.confirm(`Delete ${D.name} and all its data? If it was found by discovery it returns to the Network list as unmanaged.`, async () => { await api('/devices/' + D.id, { method: 'DELETE' }); OD.go('/devices'); }, { ok: 'Delete' }),
-  'd-hostkey': () => OD.confirm('Forget the pinned SSH host key / TLS certificate? The next connection will trust whatever the device presents and pin that.', async () => { await api(`/devices/${D.id}/clear-hostkey`, { method: 'POST' }); OD.render(); }, { ok: 'Clear' }),
+  'd-agent-update': async () => { await api('/agent/' + D.id + '/update', { method: 'POST' }); OD.toast('Update queued; the agent restarts within a minute', 'ok'); },
   'd-remediate': el => OD.confirm(`Run the automated fix for ${el.dataset.id} on ${D.name}?`, async () => { const r = await api(`/devices/${D.id}/remediate`, { method: 'POST', body: { check_id: el.dataset.id } }); OD.toast(r.rc === 0 ? 'Remediation applied — rescan to verify' : 'Remediation returned exit ' + r.rc, r.rc === 0 ? 'ok' : 'err'); }, { ok: 'Run fix', danger: false }),
   'd-script': async el => { const s = $('#scr').value.trim(); if (!s) return; OD.confirm('Run this script on ' + D.name + '?', async () => showOut(await api(`/devices/${D.id}/script`, { method: 'POST', body: { script: s } })), { ok: 'Run', danger: true }); },
   'd-ticket': () => OD.acts['hd-new-for']?.({ dataset: { id: D.id } }),
@@ -319,7 +310,7 @@ Object.assign(OD.acts, {
 let CAT = [];
 OD.routes.compliance = { title: 'Compliance & MDM', crumb: 'Endpoint management', async render(el) {
   const [ov, pol] = await Promise.all([api('/compliance'), api('/mdm/policies')]); CAT = ov.catalog;
-  el.innerHTML = `<div class="banner">${icon('shield')} Agentless endpoint management: policies evaluate hardening baselines gathered over SSH/WinRM and can auto-remediate supported settings. Android and iOS devices are evaluated from the posture they report (passcode, encryption, jailbreak/root, OS version, patch level and more). Pushing settings, lock or wipe to phones needs APNs/FCM and is not part of this tool.</div>
+  el.innerHTML = `<div class="banner">${icon('shield')} Agent-based endpoint management: policies evaluate hardening baselines gathered by each computer's agent and can auto-remediate supported settings. Android and iOS devices are evaluated from the posture they report (passcode, encryption, jailbreak/root, OS version, patch level and more). Pushing settings, lock or wipe to phones needs APNs/FCM and is not part of this tool.</div>
   <div class="grid">
   ${card('Policies', table([
     { h: 'Name', f: r => `<b>${esc(r.name)}</b><div class="muted">${esc(r.description)}</div>` }, { h: 'Scope', f: r => `${r.os_family ? osName(r.os_family) : 'All OS'}${r.tag_filter ? ' · tags: ' + esc(r.tag_filter) : ''}` },

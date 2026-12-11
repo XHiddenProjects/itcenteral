@@ -38,7 +38,7 @@ Set `ITCENTERAL_DATA` to a scratch directory while developing so you do not touc
 | `backend/app` | FastAPI app and engines (collectors, vulnerabilities, compliance, deployment, network, AD, updater) |
 | `frontend` | Dependency-free web UI (no build step, no CDN) |
 | `electron` | Desktop shell and installer config |
-| `tests` | Unit, API and SSH integration tests |
+| `tests` | Unit, API and live agent integration tests |
 | `.github/workflows` | CI and release pipelines |
 
 ## Making a change
@@ -59,7 +59,7 @@ CI runs the tests on Linux, Windows, and macOS. A pull request needs a green run
   - Escape all remote data before rendering it in the UI (`OD.esc`).
   - Never return secrets from the API, and never log them.
   - Every state-changing endpoint needs a role check and an audit-log entry.
-- **Agentless only.** Do not add anything that must be installed on managed machines.
+- **Agent only.** Managed computers talk to ITCenteral through the outbound agent (`backend/app/agent.py`); do not add inbound connections (WinRM, SSH) to managed machines.
 - **Cross-platform.** Changes to collectors or actions should consider Windows, Linux, and macOS. If you can only test one, say so in the pull request.
 - **Python:** follow the existing style (type hints where helpful, small functions, no new heavy dependencies without discussion).
 - **Frontend:** plain JavaScript, no frameworks or external scripts (the Content-Security-Policy is `script-src 'self'`).

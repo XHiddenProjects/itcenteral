@@ -4,7 +4,7 @@ Existing articles with the same title are never overwritten, so edits made by yo
 ARTICLES = [
     ("Welcome: how ITCenteral works", "start,overview", """# Welcome to ITCenteral
 
-ITCenteral is an **agentless** IT operations console. It does not install anything on the computers it manages: it connects to them with the remote-management tools they already have (**WinRM** on Windows, **SSH** on Linux and macOS) and collects information on demand. Phones and tablets (Android and iOS) check in on their own.
+ITCenteral is an IT operations console. A small **agent** on each managed computer connects out to it (no inbound ports, no WinRM or SSH) and ITCenteral collects information on demand. Phones and tablets (Android and iOS) check in on their own.
 
 ![The dashboard](/kb/dashboard.png)
 
@@ -49,93 +49,43 @@ Create accounts under **Settings, Users**. Give people the lowest role that lets
 
 > Passwords need at least 12 characters. Long passphrases are better than complicated short ones."""),
 
-    ("Connecting a Windows computer", "devices,windows,winrm", """# Connecting a Windows computer
+    ("Connecting a computer: the ITCenteral agent", "devices,agent,windows,linux,macos,android,ios", """# Connecting a computer: the agent
 
-ITCenteral talks to Windows through **WinRM**. HTTPS (port **5986**) is recommended.
+Each computer runs a small **agent** that connects *out* to ITCenteral over HTTPS. Nothing listens on the computer, so no inbound firewall port, WinRM or SSH is needed.
 
-## 1. Prepare the computer: the enrolment command
+## Install
 
-Open **Settings, Enrolment**, choose *Windows*, and either copy the command or press **Download script file** and run the `.ps1` on the computer (right-click, *Run with PowerShell*; it asks for administrator rights itself). Commands are syntax-highlighted and long ones are always offered as a file so nothing has to be pasted.
+1. Open **Agents**. Check the address computers should use to reach ITCenteral (it must be reachable from them) and press **Save**.
+2. Download the installer for the operating system:
+   - **Windows:** `itcenteral-agent-windows.ps1`. Right-click, *Run with PowerShell*. It asks for administrator rights, installs a scheduled task that runs as SYSTEM and adds an outbound firewall rule for the ITCenteral port.
+   - **Linux:** `sudo sh itcenteral-agent-linux.sh` (a systemd service, or cron when systemd is missing).
+   - **macOS:** double-click `itcenteral-agent-macos.command` (a LaunchDaemon).
+3. The computer appears under **Devices** within a minute and is inventoried.
 
-The command, run as administrator:
+Each download contains a short-lived **enrolment key**. Treat the file like a password; revoke keys on the Agents page.
 
-- turns on PowerShell remoting with `Enable-PSRemoting -Force -SkipNetworkProfileCheck`, so it works on Public, Private and Domain networks alike;
-- **removes the old WinRM certificate and HTTPS listener**, creates a new self-signed certificate (valid two years) and a new listener, and replaces the firewall rules for ports 5985 and 5986 on every network profile;
-- allows local administrator accounts to connect remotely (`LocalAccountTokenFilterPolicy`) and arms the network card for **Wake-on-LAN**;
-- reports the new certificate's fingerprint to ITCenteral, which replaces its stored copy, so no *Trust new certificate* click is needed.
+## Everyday use
 
-Running it again is always safe. If you see *"Run this in an elevated PowerShell"*, the window is not elevated: right-click PowerShell, **Run as administrator**.
-
-On a domain, you can use a certificate from your own certificate authority and push the settings with Group Policy instead; ITCenteral then reports that certificate's expiry but does not replace it.
-
-### Asleep computers
-
-Before connecting, ITCenteral sends a Wake-on-LAN packet to a sleeping device and waits for it to answer. This needs a network card that supports it (enabled by the enrolment command and, on some PCs, in the BIOS), a **wired** connection and the same network segment as the server. Most Wi-Fi laptops in Modern Standby cannot be woken this way; leave them awake or on power.
-
-### Certificates run out
-
-Under **Server, Certificates** every device's certificates (WinRM, Remote Desktop, LDAPS, HTTPS and the machine store) are checked every 12 hours. When one is within the warning window (30 days by default) the device is flagged and a `cert.expiring` event fires. **Renew** replaces the ITCenteral WinRM certificate remotely and re-trusts it; **Renew expiring** does that for every device that needs it.
-
-## 2. Add the credential
-
-![Adding a credential](/kb/credentials.png)
-
-
-Settings, Credentials, **Add credential**: type *Windows*, a dedicated administrator account (local or domain). Do not reuse a person's own account.
-
-## 3. Add the device
-
-![The Add device form: 1 name, 2 address, 3 credential, 4 protocol, 5 operating system](/kb/add-device-windows.png)
-
-Fill in the numbered fields: **1** a name, **2** the address, **3** the credential, **4** the protocol and **5** the operating system.
-
-
-Devices, **Add device**: operating system *Windows*, the IP address or name, protocol **winrm-https**, and the credential. Press **Test connection**, then **Scan**.
-
-> [!NOTE]
-> Reading information and installing Windows updates need different rights. Updates run as a one-time **SYSTEM** task on the computer, because Windows blocks the update service for remote sessions (the *E_ACCESSDENIED* error). The device page tells you if the account lacks the rights.
-
-## If it fails
-
-- **"timed out"**: the computer is asleep (see above), the firewall blocks 5986, or WinRM is not enabled. Run the enrolment command on it again; that fixes all three causes it can fix. Long scripts are uploaded in pieces, so their length is not the cause.
-- **"certificate is not trusted"**: ITCenteral pins a Windows computer's WinRM certificate the first time it connects, so self-signed certificates normally just work. This message now means the certificate **changed** since then. Run the enrolment command on the computer again (it replaces the certificate and the server's copy), or open the device and choose **Trust new certificate**.
-- **"authentication failed"**: wrong username or password, or the account is not an administrator.
-- **"could not connect"**: the firewall blocks port 5986, or WinRM is not enabled.
-
-Open the device and look at the red banner and the **Activity** tab: they show the reason and a reference number you can find in **Settings, Logs**."""),
-
-    ("Connecting Linux and macOS", "devices,linux,macos,ssh", """# Connecting Linux and macOS
-
-ITCenteral uses **SSH** (port 22).
-
-## Linux
-
-![Adding a Linux device](/kb/add-device-linux.png)
-
-1. Make sure the SSH server is running (`sudo systemctl enable --now ssh` or `sshd`).
-2. Create a dedicated user with sudo rights, and prefer **key** authentication.
-3. In ITCenteral add a credential of type *SSH key* or *Password*, then add the device with protocol **ssh**.
-
-## macOS
-
-System Settings, General, Sharing, turn on **Remote Login** and allow the admin user you will use.
-
-## Host keys
-
-The first time ITCenteral connects it **pins the device's SSH host key**. If the key changes later (reinstall, or someone is impersonating the machine) the connection is refused. An admin can reset the pinned key from the device page after checking the change is expected.
-
-## Privileged reads
-
-> [!NOTE]
-> ITCenteral asks for root only for actions that need it (updates, service control). Read-only views use the plain account. Tick **Use sudo** on the device when reading some information needs root. The account must be able to run those commands without a password prompt.
+- The agent updates itself when ITCenteral is updated (switch off under *Agents*).
+- **Ping agent** on a device checks the connection; **Update** and **Uninstall** are on the Agents page.
+- A computer that is off or asleep shows *agent offline*. Quick actions fail straight away; backups and queued jobs wait until it returns.
 
 ## Troubleshooting
 
-| Message | Likely cause |
-| --- | --- |
-| connection refused or host unreachable | SSH is not running, wrong address, or a firewall. |
-| host key changed | The machine was rebuilt or replaced. Verify, then reset the key. |
-| authentication failed | Wrong password or key, or the user is not allowed to log in over SSH. |"""),
+- **Never appears:** the computer cannot reach the ITCenteral address (DNS, firewall, proxy). Open the address in a browser on that computer.
+- **Certificate refused:** with the built-in self-signed certificate the agent pins it; if you replace the certificate, reinstall the agent or use a trusted certificate.
+- **Upgrading from an older version:** ITCenteral removes its old WinRM certificates, firewall rules and temporary files once per computer the first time its agent connects. WinRM itself is left on.
+"""),
+
+    ("Phones: Android and iPhone/iPad agents", "agent,android,ios,mobile", """# Phones and tablets
+
+Phones cannot run a command agent without an app-store app or an MDM. Instead:
+
+- **iPhone / iPad:** on the Agents page press *iOS profile*, open the link on the device and install the web-clip profile.
+- **Android:** scan the QR code from the Agents page (or the device's *Mobile* dialog) and install the page to the home screen.
+
+They check in while the page is open. See *Phones and tablets (Android and iOS)* for location and policies.
+"""),
 
     ("Phones and tablets (Android and iOS)", "mdm,android,ios,mobile", """# Phones and tablets
 
@@ -178,27 +128,18 @@ Find results under **Compliance & MDM**, filtered by platform.
 > [!WARNING]
 > A phone can only share its location while the ITCenteral page is open on it. Always-on tracking needs a management app from your MDM provider."""),
 
-    ("Finding computers automatically", "discovery,network,enrolment", """# Finding computers automatically
+    ("Finding computers automatically", "discovery,network", """# Finding computers automatically
 
 ## Live discovery
 
-Settings, **Live discovery**: choose the network ranges (for example `192.168.1.0/24`) and how often to look. New hosts appear on the **Network** page and on the map. Turn on **Add automatically** and ITCenteral creates a device as soon as a host connects, using the default credential you choose.
+Settings, **Live discovery**: choose the network ranges (for example `192.168.1.0/24`) and how often to look. New hosts appear under **Network** as *unmanaged*; **Adopt** creates a device for them, then install the agent on it from **Agents**.
 
 Hosts are shown by their computer name only (no domain suffix).
 
 ### Why a host shows no open ports
 
-Many computers (Windows with its firewall on, for example) silently drop every connection except the ones they need. ITCenteral scans a modest number of addresses at a time, then makes a slower second pass over the quiet ones. If a host still shows no ports it is firewalled: its operating system is then guessed from the ping reply, its NetBIOS name and the maker of its network card (shown under the MAC address). Running the enrolment command on it opens WinRM (5985/5986), after which it appears with ports and as a managed device. Only computers on the same network segment as the server show a MAC address; across a router, use a server or relay inside that network.
-
-## Self-enrolment
-
-![Enrolment](/kb/enrolment.png)
-
-A computer can add itself. Settings, Live discovery, **Create enrolment token**, then run the command shown for Linux, macOS or Windows on the machine. The address and token are already filled in. Rotate the token to stop old commands working.
-
-## Unmanaged hosts
-
-A host that was discovered but has no device is **unmanaged**. Deleting a device also turns its host back into unmanaged, so the Network page always matches reality."""),
+Many computers (Windows with its firewall on, for example) silently drop every connection except the ones they need. ITCenteral scans a modest number of addresses at a time and retries, and also uses ICMP, ARP and NetBIOS to learn the name and type. A host that answers nothing is listed without ports.
+"""),
 
     ("Scans, vulnerabilities and compliance", "scan,vulnerabilities,compliance", """# Scans, vulnerabilities and compliance
 
@@ -256,8 +197,7 @@ Add installer arguments if needed (for example `/qn` for a silent MSI install).
 
 ## How uploaded files reach devices
 
-- **Linux and macOS**: copied over SSH (SFTP), checked, installed, then removed.
-- **Windows**: the device downloads it from a **one-time link** that works only for that device, for 30 minutes. This needs ITCenteral to listen on a network address (not only `127.0.0.1`): see *HTTPS and server settings*.
+- **All operating systems**: the device's agent downloads it from a **one-time link** that works only for that device, for 30 minutes. This needs ITCenteral to listen on a network address (not only `127.0.0.1`): see *HTTPS and server settings*.
 
 ## Run it
 
@@ -349,7 +289,7 @@ Press **Generate self-signed certificate**. The form is filled in with this comp
 
 ## Backups
 
-**Server, Backups** can back up for you: every N hours or at a time of day, to a local folder (a mounted share works) and optionally to an **SFTP server**, with a retention policy that deletes backups beyond the newest N or older than N days. Seal backups with a passphrase; a backup that includes the key files **must** be sealed. **Verify** opens a backup the way a restore would. Use **Restore...** to bring items back (applied at the next start).
+**Server, Backups** uses backup plans: entire server, volumes or files, on chosen weekdays and times, to a disk, share or the ITCenteral server, with retention rules and an optional SFTP copy. Archives held on the server are sealed with a passphrase. Use **Verify** and **Restore...** on the files, and the **Recovery guide** for bare-metal recovery.
 
 By hand: back up the **data folder** (database, `vault.key`, `jwt.key`, uploads, plugins). `vault.key` encrypts saved passwords and tokens: **a database restored without its `vault.key` cannot decrypt them**, and you will have to re-enter credentials."""),
 
@@ -358,33 +298,27 @@ By hand: back up the **data folder** (database, `vault.key`, `jwt.key`, uploads,
 Open **Server** in the sidebar (administrators).
 
 ## Health and uptime
-Shows version, how long ITCenteral has been running, database size, free disk and the biggest tables, with buttons to **check** the database, **compact** it and **delete old records**. The uptime table lists the server, every device and every monitor with percent up over 7, 30 or 90 days and recent changes. Time while ITCenteral itself was stopped counts as server downtime.
+Shows version, running time, database size, free disk and uptime for servers, devices and monitors. Deleted monitors and devices disappear from the table.
 
 ## Backups
-Works like Windows Server Backup:
+Works like Windows Server Backup. Create a **backup plan**:
 
-- **What:** *Full server* or *Custom*. Full server is the whole machine, like Windows Server Backup: the **operating system** (Windows: a Windows Server Backup image of all volumes plus system state, written to the drive or share you set as image target, needs `wbadmin`; Linux: an archive of every local disk, needs root; macOS: Time Machine or an archive of the data volume), plus ITCenteral's database, settings, encryption keys, HTTPS certificate and key, plugins, installers, languages and logs. In *Custom* you tick only the items you want, including *Entire operating system*. ITCenteral must run as administrator/root to capture the operating system; the page tells you if it does not. Whole-system backups can take hours and run as background tasks (see Jobs & tasks).
-- **When:** tick the **days of the week** and a start time (server time, default 02:00), or leave the days empty to back up every N hours.
-- **Where:** this server (a local folder; a mounted network share works), an **SFTP server**, or both. Each is optional; at least one must be chosen. With only SFTP ticked nothing stays on the server.
-- **How long:** old backups expire by count (*keep the newest N*) and by age (*older than N days*); a backup is kept if either rule keeps it.
-- **Protection:** a backup that holds the keys or the HTTPS key must be sealed with a passphrase (always the case for Full server). Keep the passphrase safe: a sealed backup cannot be opened without it.
-- **Verify** checks every file of a backup and shows what it contains. **Restore...** brings back the items you choose; it is applied the next time ITCenteral starts (restart it from Settings, Server) and every replaced file is kept in a `restore-previous-...` folder in the data folder.
+- **Computer:** this server, or any computer with the agent.
+- **What:** *Entire server* (all volumes plus the system, for bare-metal recovery; on Windows also system state, using VSS), *Specific volumes*, or *Files & folders*.
+- **When:** tick weekdays and a time, or run every N hours; **Run now** makes a one-time backup.
+- **Where:** a disk on the computer (internal, external, USB), a network share, or the ITCenteral server (files and Linux/macOS only). Windows images need a dedicated drive such as `E:` (versions managed automatically) or a share like `\\nas\backups` (only the latest backup is kept).
+- **How long:** keep the newest N and/or delete older than N days.
+- **Protection:** archives stored on the ITCenteral server are sealed with the passphrase from *Backup storage* (`.itcbak`). Windows images are written by `wbadmin` straight to the target and are not sealed. An optional SFTP copy is available.
 
-### Recovering from another computer
-
-Copy the backup files off the server (download them, or fetch them from the SFTP server or share). Sealed files end in `.itcbak`: open them anywhere with `python scripts/itcbak.py <file>` (needs Python and `pip install cryptography`) and your passphrase.
-
-- **Windows image (`WindowsImageBackup` folder from Windows Server Backup):** restore it from the Windows Recovery Environment or with `wbadmin start sysrecovery` on the same or similar hardware; the `.vhdx` files inside can be mounted on any Windows PC (Disk Management, Action, Attach VHD) to copy files out. On Linux or macOS they can be read with `qemu-nbd` or `guestmount` (libguestfs) or converted with `qemu-img`.
-- **Linux/macOS archive (`...-os.tar.gz`):** any Windows 10/11, Linux or macOS computer can unpack it (`tar -xpf file.tar.gz`, or 7-Zip), but Linux file ownership and permissions only survive on Linux. To rebuild a machine, boot a live Linux system, create the partitions listed in `system-info/`, mount them and run `tar -xpf` as root, then reinstall the boot loader.
-- **Data backup (`.zip`):** a normal zip; the database inside is a standard SQLite file.
+**Verify**, **Download**, **Delete** and **Restore...** work on files held on the server; the **Recovery guide** shows commands for same-server restores and bare-metal recovery on different hardware for Windows, Linux and macOS. Sealed files open anywhere with `python scripts/itcbak.py`.
 
 A failed scheduled backup raises the `backup.failed` event, which webhooks, workflows and the *Alerts to helpdesk tickets* plugin can use.
 
 ## Certificates
-See *Connecting a Windows computer*. Linux and macOS devices are checked too (their Let's Encrypt certificates), and **Renew** runs `certbot renew` there.
+Every device's certificates are checked every 12 hours through its agent. Renewal runs `certbot renew` on Linux/macOS devices that have it; Windows certificates are renewed by whatever issued them.
 
 ## Terminal
-Pick an operating system, tick devices, type one command and run it on all of them at once (10 at a time). Each device shows its own output and exit code; devices of another OS are skipped. Sleeping devices are woken first. Every run is in the audit log. Needs the *Run scripts* privilege, so use it carefully.
+Runs one command on many selected devices at once through their agents and shows each result. Every run is audited.
 """),
 
     ("Plugins, themes and integrations", "plugins,themes,webhooks", """# Plugins, themes and webhooks

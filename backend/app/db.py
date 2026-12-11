@@ -19,9 +19,8 @@ CREATE TABLE IF NOT EXISTS credentials(
   username TEXT, secret BLOB NOT NULL, meta TEXT DEFAULT '{}', created REAL);
 CREATE TABLE IF NOT EXISTS devices(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL, os_family TEXT NOT NULL,
-  protocol TEXT NOT NULL, port INTEGER, credential_id INTEGER, tags TEXT DEFAULT '',
-  role TEXT DEFAULT 'workstation', host_key TEXT, allow_insecure_tls INTEGER DEFAULT 0,
-  use_sudo INTEGER DEFAULT 1, status TEXT DEFAULT 'unknown', last_seen REAL, last_scan REAL,
+  protocol TEXT NOT NULL DEFAULT 'agent', tags TEXT DEFAULT '',
+  role TEXT DEFAULT 'workstation', status TEXT DEFAULT 'unknown', last_seen REAL, last_scan REAL,
   info TEXT DEFAULT '{}', security TEXT DEFAULT '{}', notes TEXT DEFAULT '', created REAL);
 CREATE TABLE IF NOT EXISTS software(
   id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL, name TEXT, version TEXT,
@@ -118,6 +117,21 @@ CREATE TABLE IF NOT EXISTS doc_versions(
 CREATE TABLE IF NOT EXISTS webhooks(
   id INTEGER PRIMARY KEY, name TEXT, url TEXT NOT NULL, secret BLOB, events TEXT DEFAULT '*', enabled INTEGER DEFAULT 1,
   last_status TEXT, last_fired REAL, created REAL);
+CREATE TABLE IF NOT EXISTS agent_jobs(
+  id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL, kind TEXT DEFAULT 'script', payload TEXT, status TEXT DEFAULT 'queued',
+  created REAL, started REAL, finished REAL, expires REAL, rc INTEGER, out TEXT, err TEXT, timeout INTEGER DEFAULT 300, actor TEXT,
+  FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS agent_jobs_dev ON agent_jobs(device_id, status);
+CREATE TABLE IF NOT EXISTS backup_plans(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, device_id INTEGER, type TEXT NOT NULL DEFAULT 'full', items TEXT DEFAULT '[]',
+  dest_kind TEXT DEFAULT 'local', dest TEXT DEFAULT '', days TEXT DEFAULT '[]', time TEXT DEFAULT '', interval_hours INTEGER DEFAULT 24,
+  enabled INTEGER DEFAULT 1, keep_last INTEGER DEFAULT 7, keep_days INTEGER DEFAULT 30, sftp INTEGER DEFAULT 0,
+  last_run REAL, last_status TEXT DEFAULT '', created REAL,
+  FOREIGN KEY(device_id) REFERENCES devices(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS backup_runs(
+  id INTEGER PRIMARY KEY, plan_id INTEGER, device_id INTEGER, plan_name TEXT, target TEXT, type TEXT, started REAL, finished REAL,
+  status TEXT, size INTEGER DEFAULT 0, files TEXT DEFAULT '[]', dest TEXT, detail TEXT, actor TEXT);
+CREATE INDEX IF NOT EXISTS backup_runs_plan ON backup_runs(plan_id, started);
 CREATE TABLE IF NOT EXISTS hook_log(
   id INTEGER PRIMARY KEY, ts REAL, source TEXT, event TEXT, ok INTEGER, detail TEXT);
 """
@@ -127,8 +141,9 @@ MIGRATIONS = [
     ("users", "mfa_secret", "TEXT"), ("users", "mfa_enabled", "INTEGER DEFAULT 0"), ("users", "mfa_backup", "TEXT"),
     ("users", "mfa_last_step", "INTEGER DEFAULT 0"),
     ("devices", "last_error", "TEXT"), ("devices", "last_error_at", "REAL"), ("devices", "mobile_token", "TEXT"),
-    ("devices", "managed_by", "TEXT DEFAULT 'manual'"), ("devices", "tls_pin", "TEXT"), ("devices", "mac", "TEXT"), ("workflow_runs", "steps_state", "TEXT DEFAULT '[]'"),
+    ("devices", "managed_by", "TEXT DEFAULT 'manual'"), ("devices", "mac", "TEXT"), ("workflow_runs", "steps_state", "TEXT DEFAULT '[]'"),
     ("tasks", "device_id", "INTEGER"), ("devices", "cert_expiry", "REAL"), ("net_assets", "vendor", "TEXT DEFAULT ''"), ("devices", "cert_checked", "REAL"), ("devices", "cert_info", "TEXT"), ("workflows", "schedule_days", "TEXT DEFAULT ''"), ("workflows", "schedule_time", "TEXT DEFAULT ''"),
+    ("devices", "agent_token_hash", "TEXT"), ("devices", "agent_uid", "TEXT"), ("devices", "agent_version", "TEXT"), ("devices", "agent_seen", "REAL"), ("devices", "cleanup_done", "INTEGER"), ("agent_jobs", "file", "TEXT"),
     ("doc_spaces", "slug", "TEXT"), ("doc_spaces", "published", "INTEGER DEFAULT 0"), ("doc_spaces", "published_at", "REAL"),
     ("doc_spaces", "pub_index", "INTEGER DEFAULT 0"), ("doc_pages", "hide_public", "INTEGER DEFAULT 0"),
 ]
@@ -157,6 +172,7 @@ def init() -> None:
     c = conn()
     c.executescript(SCHEMA)
     _migrate(c)
+    c.execute("CREATE INDEX IF NOT EXISTS devices_agent_token ON devices(agent_token_hash)")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS doc_spaces_slug ON doc_spaces(slug) WHERE slug IS NOT NULL")
 
 

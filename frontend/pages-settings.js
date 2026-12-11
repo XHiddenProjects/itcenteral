@@ -64,13 +64,12 @@ Object.assign(OD.acts, {
 /* ============================================================ credentials */
 PANES.credentials = async p => {
   const rows = await api('/credentials');
-  p.innerHTML = `<div class="toolbar"><span class="muted">Secrets are encrypted at rest (Fernet) and never sent back to the browser.</span><span class="grow"></span>${OD.can('admin') ? btn('Add credential', 'cr-new', { icon: 'plus', cls: 'primary' }) : ''}</div><div class="card">${table([{ h: 'Name', f: r => `<b>${esc(r.name)}</b>` }, { h: 'Type', f: r => badge(r.kind, 'unknown') }, { h: 'Username', f: r => `<span class="mono">${esc(r.username)}</span>` }, { h: 'Devices', f: r => r.devices }, { h: '', cls: 'right', f: r => OD.can('admin') ? btn('', 'cr-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '' }], rows, { empty: 'No credentials yet. Add one before adding devices.' })}</div>`;
+  p.innerHTML = `<div class="toolbar"><span class="muted">Used for the SFTP backup server. Computers are managed by agents and need no stored password. Secrets are encrypted at rest and never sent back to the browser.</span><span class="grow"></span>${OD.can('admin') ? btn('Add credential', 'cr-new', { icon: 'plus', cls: 'primary' }) : ''}</div><div class="card">${table([{ h: 'Name', f: r => `<b>${esc(r.name)}</b>` }, { h: 'Type', f: r => badge(r.kind, 'unknown') }, { h: 'Username', f: r => `<span class="mono">${esc(r.username)}</span>` }, { h: '', cls: 'right', f: r => OD.can('admin') ? btn('', 'cr-del', { id: r.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Delete"' }) : '' }], rows, { empty: 'No credentials yet. They are only needed for an SFTP backup server.' })}</div>`;
 };
-const credForm = kind => ({ ssh_password: field('Password', 'password', { type: 'password', req: true }) + field('sudo password (if different)', 'sudo_password', { type: 'password' }),
-  ssh_key: field('Private key (PEM/OpenSSH)', 'private_key', { type: 'textarea', rows: 6, req: true }) + field('Key passphrase', 'passphrase', { type: 'password' }) + field('sudo password (if required)', 'sudo_password', { type: 'password' }),
-  winrm: field('Password', 'password', { type: 'password', req: true }) + field('Authentication', 'transport', { opts: [['ntlm', 'NTLM'], ['kerberos', 'Kerberos (needs krb5)'], ['credssp', 'CredSSP'], ['basic', 'Basic (HTTPS only)']] }) }[kind]);
+const credForm = kind => ({ ssh_password: field('Password', 'password', { type: 'password', req: true }),
+  ssh_key: field('Private key (PEM/OpenSSH)', 'private_key', { type: 'textarea', rows: 6, req: true }) + field('Key passphrase', 'passphrase', { type: 'password' }) }[kind]);
 Object.assign(OD.acts, {
-  'cr-new': () => { const m = OD.modal({ title: 'Add credential', ok: 'Save', body: `${field('Name', 'name', { req: true, v: 'max:80' })}${field('Type', 'kind', { opts: [['ssh_password', 'SSH — password (Linux/macOS)'], ['ssh_key', 'SSH — private key (Linux/macOS)'], ['winrm', 'WinRM (Windows)']] })}${field('Username', 'username', { req: true, v: 'max:120' })}<div id="cf">${credForm('ssh_password')}</div>`,
+  'cr-new': () => { const m = OD.modal({ title: 'Add credential', ok: 'Save', body: `${field('Name', 'name', { req: true, v: 'max:80' })}${field('Type', 'kind', { opts: [['ssh_password', 'SFTP server — password'], ['ssh_key', 'SFTP server — private key']] })}${field('Username', 'username', { req: true, v: 'max:120' })}<div id="cf">${credForm('ssh_password')}</div>`,
     onOk: async el => { const f = OD.formData(el); Object.keys(f).forEach(k => f[k] === '' && delete f[k]); await api('/credentials', { method: 'POST', body: f }); reload(); } });
     $('[name=kind]', m.el).addEventListener('change', e => { $('#cf', m.el).innerHTML = credForm(e.target.value); }); },
   'cr-del': el => OD.confirm('Delete this credential?', async () => { await api('/credentials/' + el.dataset.id, { method: 'DELETE' }); reload(); }, { ok: 'Delete' }),
@@ -168,107 +167,23 @@ Object.assign(OD.acts, {
     waitRestart(changed ? `${tls ? 'https' : 'http'}://${location.hostname}:${port}` : ''); }, { ok: 'Restart', danger: false }),
 });
 
-/* ============================================================ live discovery + enrolment */
+/* ============================================================ live discovery */
 PANES.discovery = async p => {
-  const [r, creds] = await Promise.all([api('/live'), api('/credentials').catch(() => [])]), c = r.config, st = r.status;
-  const copt = [['', '— none (add as unmanaged) —'], ...creds.map(x => [x.id, `${x.name} (${x.kind})`])];
+  const r = await api('/live'), c = r.config, st = r.status;
   p.innerHTML = `<div class="grid g2"><div class="card"><div class="hd"><h2>Live device discovery</h2></div><div class="bd">
-      <p class="muted">Scans your networks on a timer and adds new hosts automatically. With a credential chosen, hosts are added as managed devices and scanned; without one they appear as unmanaged on the Network page. Online/offline status stays current.</p>
+      <p class="muted">Scans your networks on a timer and lists new hosts on the Network page, with open ports, vendor and operating-system guess. Hosts that have no agent show an “Install agent” hint. Online/offline status of computers without an agent stays current; computers with an agent report by themselves.</p>
       ${field('Enable live discovery', 'enabled', { type: 'checkbox', value: c.enabled })}${field('Check every (seconds)', 'interval_s', { type: 'number', value: c.interval_s, v: 'range:30-86400', req: true })}
       ${field('Ranges (one CIDR per line)', 'ranges', { type: 'textarea', rows: 3, value: (c.ranges || []).join('\n'), ph: '10.0.0.0/24', hint: `Leave empty to use this computer's own networks: ${(r.auto_ranges || []).join(', ') || 'none detected'}` })}
-      ${field('Add found hosts as managed devices', 'auto_add', { type: 'checkbox', value: c.auto_add })}
-      <div class="row2">${field('Credential for Linux/macOS hosts', 'cred_unix', { value: c.cred_unix || '', opts: copt })}${field('Credential for Windows hosts', 'cred_windows', { value: c.cred_windows || '', opts: copt })}</div>
       <div class="gap">${btn('Save', 'live-save', { cls: 'primary' })}${btn('Run now', 'live-run', { icon: 'play' })}</div></div></div>
-    <div class="grid" style="align-content:start">${card('Last run', `<dl class="kv"><dt>When</dt><dd>${st.last_run ? fmt.date(st.last_run) : 'not yet'}</dd><dt>Ranges</dt><dd class="mono">${esc((st.ranges || []).join(', ') || '—')}</dd><dt>Hosts found</dt><dd>${st.found}</dd><dt>Added</dt><dd>${st.added}</dd><dt>Error</dt><dd>${st.error ? badge(st.error, 'fail') : '—'}</dd></dl>`)}
-      ${card('Self-enrolment', `<p class="muted">Let a machine register itself when it comes online: it calls the enrolment endpoint with a token, and ITCenteral adds it using its source IP address. Mobile devices use per-device check-in tokens instead.</p>${r.enroll.enabled ? `<p>${badge('token active', 'ok')}</p><div class="gap">${btn('Show commands', 'enr-cmds', { icon: 'terminal' })}${btn('Rotate token', 'enr-new', { icon: 'refresh' })}${btn('Turn off', 'enr-off', { cls: 'danger' })}</div>` : btn('Create enrolment token', 'enr-new', { icon: 'key', cls: 'primary' })}`)}</div></div>`;
+    <div class="grid" style="align-content:start">${card('Last run', `<dl class="kv"><dt>When</dt><dd>${st.last_run ? fmt.date(st.last_run) : 'not yet'}</dd><dt>Ranges</dt><dd class="mono">${esc((st.ranges || []).join(', ') || '—')}</dd><dt>Hosts found</dt><dd>${st.found}</dd><dt>Error</dt><dd>${st.error ? badge(st.error, 'fail') : '—'}</dd></dl>`)}
+      ${card('Agents', `<p class="muted">Computers join by running an installer you download on the <a href="/agents">Agents</a> page. There is no self-enrolment endpoint and no password to hand out.</p>`)}</div></div>`;
 };
 Object.assign(OD.acts, {
   'live-save': async () => { const f = OD.formData(pane()), ranges = (f.ranges || '').split(/[\n,]+/).map(x => x.trim()).filter(Boolean), bad = ranges.find(x => OD.validators.cidr(x) !== true);
     if (bad) throw new Error(`“${bad}” is not a valid CIDR range (example: 192.168.1.0/24)`); if (!OD.validate(pane())) return;
-    await api('/live', { method: 'PUT', body: { enabled: f.enabled, interval_s: +f.interval_s, ranges, auto_add: f.auto_add, cred_unix: f.cred_unix ? +f.cred_unix : null, cred_windows: f.cred_windows ? +f.cred_windows : null } }); OD.toast('Saved', 'ok'); reload(); },
+    await api('/live', { method: 'PUT', body: { enabled: f.enabled, interval_s: +f.interval_s, ranges} }); OD.toast('Saved', 'ok'); reload(); },
   'live-run': async () => { await api('/live/run', { method: 'POST' }); OD.toast('Discovery started — new hosts appear live', 'ok'); setTimeout(reload, 4000); },
-  'enr-off': () => OD.confirm('Turn off self-enrolment?', async () => { await api('/enroll/token', { method: 'DELETE' }); reload(); }, { ok: 'Turn off' }),
-  'enr-new': async () => { const r = await api('/enroll/token', { method: 'POST' }); await enrolModal(r.token); reload(); },
-  'enr-cmds': () => enrolModal(''),
-  'enr-download': el => { const a = el.closest('.modal, [role=dialog]')._enrArgs; if (!a) return; const txt = enrolCmd(a[0], a[1], a[2], a[3], true).replace(/\n/g, a[0] === 'windows' ? '\r\n' : '\n');
-    OD.saveBlob(new Blob([a[0] === 'windows' ? '\ufeff' + txt : txt], { type: 'text/plain' }), enrolFileName(a[0]));
-    OD.toast(a[0] === 'windows' ? 'Downloaded. Right-click it and choose "Run with PowerShell" (it asks for administrator rights itself).' : 'Downloaded. Run it with: sh ' + enrolFileName(a[0]), 'ok'); },
-  'enr-copy-cmd': el => { const t = $('#enr-cmd', el.closest('.modal, [role=dialog]'))?.textContent || ''; OD.copy(t, 'Command copied'); },
 });
-
-/* Enrolment: ready-to-run commands per operating system, with this server's reachable address and the token filled in. */
-const shq = v => `'${String(v).replace(/'/g, `'\\''`)}'`, psq = v => `'${String(v).replace(/'/g, "''")}'`;
-function enrolCmd(os, url, token, insecure, file) {
-  const t = token || '<ENROLMENT-TOKEN>', u = url.replace(/\/+$/, '') + '/api/enroll', k = insecure && /^https:/.test(u);
-  if (os === 'windows') {
-    let hostIp = ''; try { const h = new URL(u).hostname; if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) hostIp = h; } catch (e) { /* not a URL yet */ }
-    const ra = hostIp ? ` -RemoteAddress ${hostIp}` : '';
-    // Needs administrator rights. Re-running is safe: it replaces the WinRM certificate, HTTPS listener and firewall rules, and the server replaces its copy of the fingerprint.
-    return `${k ? '[System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }\n' : ''}$ErrorActionPreference = 'Stop'
-if (-not ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {${file ? `
-    Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File \`"$PSCommandPath\`""; exit` : `
-    throw 'Run this in an elevated PowerShell (Run as administrator)'`}
-}
-# WinRM on, whatever the network type (Public/Private/Domain) and even if it was half-configured before
-Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
-Set-Item WSMan:\\localhost\\MaxTimeoutms 1800000 -ErrorAction SilentlyContinue
-Set-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -Name LocalAccountTokenFilterPolicy -Value 1 -Type DWord -ErrorAction SilentlyContinue
-# a computer that is asleep can be woken by the server (Wake-on-LAN magic packet)
-Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { try { Set-NetAdapterPowerManagement -Name $_.Name -WakeOnMagicPacket Enabled -ErrorAction Stop } catch {} }
-# replace the certificate and the HTTPS listener
-Get-ChildItem WSMan:\\localhost\\Listener | Where-Object { $_.Keys -contains 'Transport=HTTPS' } | Remove-Item -Recurse -Force
-Get-ChildItem Cert:\\LocalMachine\\My | Where-Object { $_.FriendlyName -eq 'ITCenteral WinRM' } | Remove-Item -Force
-$dns = @($env:COMPUTERNAME, 'localhost'); try { $dns += [System.Net.Dns]::GetHostEntry('').HostName } catch {}
-$c = New-SelfSignedCertificate -DnsName ($dns | Select-Object -Unique) -CertStoreLocation Cert:\\LocalMachine\\My -FriendlyName 'ITCenteral WinRM' -NotAfter (Get-Date).AddYears(2)
-New-Item -Path WSMan:\\localhost\\Listener -Transport HTTPS -Address * -CertificateThumbPrint $c.Thumbprint -Force | Out-Null
-# firewall: open WinRM (5985 and 5986) on every network profile, for the server only when its address is known
-foreach ($r in @(@('ITCenteral WinRM HTTPS', 5986), @('ITCenteral WinRM HTTP', 5985))) {
-  Remove-NetFirewallRule -DisplayName $r[0] -ErrorAction SilentlyContinue
-  New-NetFirewallRule -DisplayName $r[0] -Direction Inbound -Protocol TCP -LocalPort $r[1] -Action Allow -Profile Any${ra} | Out-Null
-}
-Set-Service WinRM -StartupType Automatic; Restart-Service WinRM
-$fp = ([BitConverter]::ToString($c.GetCertHash('SHA256')) -replace '-', '').ToLower()
-Invoke-RestMethod -Method Post -Uri ${psq(u)} -ContentType 'application/json' -Body (@{ token = ${psq(t)}; name = $env:COMPUTERNAME; os_family = 'windows'; tls_sha256 = $fp; winrm_port = 5986 } | ConvertTo-Json)
-${file ? "Write-Host 'Done. This computer is enrolled.'; Start-Sleep -Seconds 4" : ''}`.trimEnd();
-  }
-  const host = os === 'macos' ? '$(scutil --get LocalHostName 2>/dev/null || hostname -s)' : '$(hostname -s)';
-  const post = `curl -fsS${k ? 'k' : ''} -X POST ${shq(u)} -H 'Content-Type: application/json' -d "{\\"token\\":\\"${t}\\",\\"name\\":\\"${host}\\",\\"os_family\\":\\"${os}\\"}"`;
-  if (os === 'linux') return `${file ? '#!/bin/sh\n' : ''}# opens SSH (22) in ufw / firewalld if one is active, then registers; safe to run again
-S=""; [ "$(id -u)" = 0 ] || S=sudo
-if command -v ufw >/dev/null 2>&1 && $S ufw status 2>/dev/null | grep -q "Status: active"; then $S ufw allow 22/tcp >/dev/null; fi
-if command -v firewall-cmd >/dev/null 2>&1 && $S firewall-cmd --state >/dev/null 2>&1; then $S firewall-cmd --permanent --add-service=ssh >/dev/null && $S firewall-cmd --reload >/dev/null; fi
-# wake-on-LAN for the wired network card (needs ethtool)
-if command -v ethtool >/dev/null 2>&1; then for i in $(ls /sys/class/net | grep -E '^(en|eth)'); do $S ethtool -s "$i" wol g >/dev/null 2>&1 || true; done; fi
-${post}`;
-  return file ? '#!/bin/sh\n' + post : post;
-}
-const enrolLang = os => os === 'windows' ? 'powershell' : 'bash';
-const enrolFileName = os => os === 'windows' ? 'itcenteral-enrol.ps1' : os === 'macos' ? 'itcenteral-enrol.command' : 'itcenteral-enrol.sh';
-async function enrolModal(token) {
-  let info = { urls: [], listens_on_loopback: false, tls: false, port: 8787 };
-  try { info = await api('/enroll/urls'); } catch (e) { /* fall back to the address in the browser */ }
-  const urls = info.urls.length ? info.urls : [await OD.base()], OSES = [['linux', 'Linux'], ['macos', 'macOS'], ['windows', 'Windows (PowerShell)']];
-  const m = OD.modal({ title: token ? 'Enrolment token created' : 'Enrolment commands', footer: false, body: `
-    ${token ? `<div class="banner warn">${icon('alert')}<div>The token is shown only now. Anyone who has it can add a device from their IP address. Rotate it to revoke.</div></div>` : ''}
-    ${info.listens_on_loopback ? `<div class="banner warn">${icon('alert')}<div>This server only listens on this computer (127.0.0.1), so other machines cannot reach it. Set the listen address to <b>0.0.0.0</b> under Settings → Server and restart, then use the commands below.</div></div>` : ''}
-    ${field('Server address the devices will use', 'enr_url', { value: urls[0], v: 'url', hint: urls.length > 1 ? 'Other addresses of this server: ' + urls.slice(1).join(', ') : 'Edit if devices reach this server through a different name or a reverse proxy.' })}
-    ${field('Enrolment token', 'enr_tok', { value: token, ph: 'Paste your token (it is not stored here)', attrs: 'autocomplete="off" spellcheck="false"' })}
-    ${/^https:/.test(urls[0]) ? field('This server uses a self-signed certificate', 'enr_insecure', { type: 'checkbox', hint: 'Adds an option that skips certificate checks. Only use it on a network you trust: the token is sent without verifying the server.' }) : ''}
-    <div class="tabs" role="tablist" id="enr-tabs">${OSES.map(([k, l], i) => `<button type="button" role="tab" class="${i ? '' : 'active'}" data-os="${k}">${l}</button>`).join('')}</div>
-    <div id="enr-cmd-box" class="enr-code"></div>
-    <p class="hint">Run it on the machine you want to add. It registers using its own IP address and computer name, and appears in Devices right away. Running it again is safe and repairs a device: on Windows it replaces the WinRM certificate, listener and firewall rule and the server trusts the new certificate automatically (run PowerShell as administrator); on Linux it opens SSH in an active firewall and the server re-learns the host key.</p>
-    <div class="mt gap">${token ? `<button type="button" class="btn" data-act="copy-text" data-text="${esc(token)}">${icon('copy')} Copy token</button>` : ''}<button type="button" class="btn primary" data-act="enr-copy-cmd">${icon('copy')} Copy command</button><button type="button" class="btn" data-act="enr-download">${icon('download')} Download script file</button><button type="button" class="btn" data-close>Done</button></div>` });
-  const root = document.querySelector('.modal, [role=dialog]') || document;
-  let os = 'linux';
-  const draw = () => { const g = n => ($(`[name=${n}]`, root) || {}).value, ins = $('[name=enr_insecure]', root);
-    root._enrArgs = [os, g('enr_url') || urls[0], (g('enr_tok') || '').trim(), !!(ins && ins.checked)];
-    const box = $('#enr-cmd-box', root); const pre = document.createElement('pre'), code = document.createElement('code');
-    pre.id = 'enr-cmd'; code.className = 'language-' + enrolLang(os); code.textContent = enrolCmd(os, g('enr_url') || urls[0], (g('enr_tok') || '').trim(), ins && ins.checked);
-    pre.appendChild(code); box.replaceChildren(pre); if (OD.md) OD.md.highlight(box); };
-  root.addEventListener('input', draw); root.addEventListener('change', draw);
-  $('#enr-tabs', root).addEventListener('click', e => { const b = e.target.closest('[data-os]'); if (!b) return; os = b.dataset.os; $$('#enr-tabs button', root).forEach(x => x.classList.toggle('active', x === b)); draw(); });
-  draw();
-}
 
 /* ============================================================ mobile thresholds */
 PANES.mobile = async p => {

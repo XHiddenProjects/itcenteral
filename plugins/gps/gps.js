@@ -172,7 +172,7 @@
         out.innerHTML = `<hr><p><strong>Token</strong> (shown once; creating a new one replaces it)</p>${codeBox(r.token, 'none')}
           ${mobile ? `<p><strong>Tracking page</strong> — open it on the phone and allow location access. Keep it open for live updates.</p>${codeBox(r.tracking_page)}
             <p class="muted">The token sits after the “#”, so it is not sent to a web server in the address. Location needs HTTPS (or localhost).</p>`
-          : `${r.pushed ? `<p class="gps-ok" role="status">Installed on the device. ${esc(r.output)}</p>` : r.output ? `<p class="gps-alert" role="status">${esc(r.output)}</p>` : ''}
+          : `${r.pushed ? `<p class="gps-ok" role="status">${esc(r.output)}</p>` : r.output ? `<p class="gps-alert" role="status">${esc(r.output)}</p>` : ''}
             <p><strong>${win ? 'Run in an elevated PowerShell on the device' : 'Run on the device'}</strong></p>${codeBox(r.command, win ? 'powershell' : 'bash')}<p><button type="button" class="btn sm" data-dl>Download installer file</button> <span class="muted">Run the file instead of pasting the command${win ? ' (right-click, Run with PowerShell; it asks for administrator rights)' : ' (sh file)'}.</span></p>
             <p class="muted">The code in this command works once and expires in ${r.code_minutes} minutes. It downloads the installer from your server, stops and removes any earlier copy of the reporter (so only one ever runs), then sets up the reporter and the location service. To remove it later use <b>Remove reporter</b>, or run:</p>${codeBox(r.remove_command)}`}
           <p><strong>Report from your own script or MDM</strong></p>

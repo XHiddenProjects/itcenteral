@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from . import (workflows, roles, actions, ad, collectors, compliance, connectors, db, deploy, hooks, live, logsetup, mfa, mobile, names, network, ops,
+from . import (workflows, roles, actions, ad, agent, cleanup, routes_agent, collectors, compliance, connectors, db, deploy, hooks, live, logsetup, mfa, mobile, names, network, ops,
                plugins, routes_account, routes_admin, routes_docs, routes_server, serverops, security, updater, vulns)
 from .config import APP_NAME, DATA_DIR, FRONTEND_DIR, HOST, PORT, TLS_CERT, TLS_KEY
 from .deps import dev_or_404, log, now
@@ -35,11 +35,11 @@ HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.\-:]{0,253}[A-Za-z0-9])?$")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    try:
-        serverops.apply_pending_restore()  # a restore chosen on the Server page replaces files before the database is opened
-    except Exception:  # noqa: BLE001
-        logger.exception("Could not apply the staged restore")
     db.init()
+    try:
+        cleanup.server()  # one-time tidy-up after the move to agents (guarded by a flag)
+    except Exception:  # noqa: BLE001
+        logger.exception("1.0.0 clean-up failed")
     kb_seed.seed_once()
     workflows.init()
     serverops.init()
@@ -57,6 +57,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=APP_NAME, version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(routes_account.router)
 app.include_router(routes_admin.router)
+app.include_router(routes_agent.router)
 app.include_router(routes_server.router)
 app.include_router(routes_server.cert_router)
 app.include_router(routes_server.term)
@@ -113,9 +114,10 @@ async def unhandled(request: Request, e: Exception):
 
 def pub_device(d: dict, full: bool = False) -> dict:
     info = json.loads(d.get("info") or "{}")
-    out = {k: d[k] for k in ("id", "name", "address", "os_family", "protocol", "port", "credential_id", "tags", "role", "host_key",
-                             "allow_insecure_tls", "tls_pin", "use_sudo", "status", "last_seen", "last_scan", "notes", "managed_by")}
+    out = {k: d[k] for k in ("id", "name", "address", "os_family", "tags", "role", "status", "last_seen", "last_scan", "notes", "managed_by")}
     out["mobile"] = d["os_family"] in mobile.MOBILE_FAMILIES
+    out["agent"] = {"installed": bool(d.get("agent_token_hash")), "version": d.get("agent_version"), "last_seen": d.get("agent_seen"),
+                    "online": agent.online(d), "outdated": bool(d.get("agent_version")) and d["agent_version"] != __version__}
     err = None
     if d.get("last_error"):
         try:
@@ -320,26 +322,21 @@ def delete_user(uid: int, user: dict = Depends(require("admin"))):
 # =========================================================================== credentials
 class CredIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    kind: Literal["ssh_password", "ssh_key", "winrm"]
+    kind: Literal["ssh_password", "ssh_key"]   # used for SFTP backup destinations
     username: str
     password: Optional[str] = None
     private_key: Optional[str] = None
     passphrase: Optional[str] = None
-    sudo_password: Optional[str] = None
-    transport: Literal["ntlm", "kerberos", "basic", "credssp"] = "ntlm"
 
 
 @app.get("/api/credentials")
 def creds(user: dict = Depends(require("technician"))):
-    rows = db.q("SELECT id,name,kind,username,created FROM credentials ORDER BY name")
-    for r in rows:
-        r["devices"] = db.one("SELECT COUNT(*) n FROM devices WHERE credential_id=?", (r["id"],))["n"]
-    return rows
+    return db.q("SELECT id,name,kind,username,created FROM credentials WHERE kind IN ('ssh_password','ssh_key') ORDER BY name")
 
 
 @app.post("/api/credentials")
 def add_cred(body: CredIn, user: dict = Depends(require("admin"))):
-    secret = {k: v for k, v in body.model_dump().items() if k in ("password", "private_key", "passphrase", "sudo_password", "transport") and v}
+    secret = {k: v for k, v in body.model_dump().items() if k in ("password", "private_key", "passphrase") and v}
     if body.kind == "ssh_key" and not body.private_key:
         raise HTTPException(400, "Private key required")
     if body.kind != "ssh_key" and not body.password:
@@ -352,10 +349,15 @@ def add_cred(body: CredIn, user: dict = Depends(require("admin"))):
     return {"id": cid}
 
 
+def _credential_in_use(cid: int) -> bool:
+    st = db.get_setting("backup_storage", {}) or {}
+    return int((st.get("remote") or {}).get("credential_id") or 0) == cid
+
+
 @app.delete("/api/credentials/{cid}")
 def del_cred(cid: int, user: dict = Depends(require("admin"))):
-    if db.one("SELECT 1 FROM devices WHERE credential_id=?", (cid,)):
-        raise HTTPException(409, "Credential is in use by devices")
+    if _credential_in_use(cid):
+        raise HTTPException(409, "Credential is used by the backup destination")
     db.run("DELETE FROM credentials WHERE id=?", (cid,))
     log(user, "credential_delete", str(cid))
     return {"ok": True}
@@ -366,13 +368,8 @@ class DeviceIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     address: str = Field("", max_length=253)
     os_family: Literal["windows", "linux", "macos", "android", "ios"]
-    protocol: Optional[Literal["ssh", "winrm", "winrm-https", "mobile"]] = None
-    port: Optional[int] = Field(None, ge=1, le=65535)
-    credential_id: Optional[int] = None
     tags: str = ""
     role: str = "workstation"
-    allow_insecure_tls: bool = False
-    use_sudo: bool = True
     notes: str = ""
 
 
@@ -383,19 +380,16 @@ def _norm_device(b: DeviceIn, self_id: int | None = None) -> dict:
         address = address or f"mobile-{secrets.token_hex(4)}"
         proto = "mobile"
     else:
-        if not address or not HOST_RE.match(address):
-            raise HTTPException(400, f"Invalid address: {b.address or '(empty)'}")
-        proto = b.protocol or ("winrm-https" if b.os_family == "windows" else "ssh")
-        if (b.os_family == "windows") != proto.startswith("winrm"):
-            raise HTTPException(400, "Windows requires winrm/winrm-https; Linux/macOS require ssh")
-    dup = db.one("SELECT id FROM devices WHERE address=? AND COALESCE(port,0)=COALESCE(?,0)", (address, b.port))
+        proto = "agent"
+        if not address:   # pre-registered: the agent fills in the real address when it enrols
+            address = f"pending-{secrets.token_hex(4)}"
+        elif not HOST_RE.match(address):
+            raise HTTPException(400, f"Invalid address: {b.address}")
+    dup = db.one("SELECT id FROM devices WHERE address=?", (address,))
     if dup and dup["id"] != self_id:
-        raise HTTPException(409, "A device with this address and port already exists")
-    if b.credential_id and not db.one("SELECT 1 FROM credentials WHERE id=?", (b.credential_id,)):
-        raise HTTPException(400, "Credential not found")
-    return dict(name=b.name.strip(), address=address, os_family=b.os_family, protocol=proto, port=b.port, credential_id=None if mob else b.credential_id,
-                tags=",".join(t.strip() for t in b.tags.split(",") if t.strip()), role=b.role,
-                allow_insecure_tls=int(b.allow_insecure_tls), use_sudo=int(b.use_sudo), notes=b.notes)
+        raise HTTPException(409, "A device with this address already exists")
+    return dict(name=b.name.strip(), address=address, os_family=b.os_family, protocol=proto,
+                tags=",".join(t.strip() for t in b.tags.split(",") if t.strip()), role=b.role, notes=b.notes)
 
 
 DEVICE_LIST_SQL = """SELECT d.*, (SELECT a.mac FROM net_assets a WHERE a.address=d.address) asset_mac,
@@ -463,9 +457,6 @@ def device_detail(dev_id: int, user: dict = Depends(current_user)):
 def edit_device(dev_id: int, body: DeviceIn, user: dict = Depends(require("technician"))):
     d = dev_or_404(dev_id)
     vals = _norm_device(body, dev_id)
-    if vals["address"] != d["address"]:
-        vals["host_key"] = None  # re-pin on next connect
-        vals["tls_pin"] = None
     if vals["os_family"] != d["os_family"] and (vals["os_family"] in mobile.MOBILE_FAMILIES) != (d["os_family"] in mobile.MOBILE_FAMILIES):
         raise HTTPException(400, "A device cannot switch between desktop/server and mobile. Add it as a new device instead.")
     if d["os_family"] in mobile.MOBILE_FAMILIES:
@@ -477,18 +468,11 @@ def edit_device(dev_id: int, body: DeviceIn, user: dict = Depends(require("techn
     return {"ok": True}
 
 
-@app.post("/api/devices/{dev_id}/clear-hostkey")
-def clear_hostkey(dev_id: int, user: dict = Depends(require("admin"))):
-    d = dev_or_404(dev_id)
-    db.update("devices", dev_id, host_key=None, tls_pin=None)  # SSH host key and WinRM certificate are both re-trusted on the next connect
-    log(user, "hostkey_clear", d["name"])
-    return {"ok": True}
-
-
 @app.delete("/api/devices/{dev_id}")
 def del_device(dev_id: int, user: dict = Depends(require("admin"))):
     d = dev_or_404(dev_id)
-    db.run("DELETE FROM devices WHERE id=?", (dev_id,))  # software, findings and compliance rows cascade
+    db.run("DELETE FROM devices WHERE id=?", (dev_id,))  # software, findings, compliance and agent jobs cascade
+    db.run("DELETE FROM uptime_log WHERE kind='device' AND ref=?", (dev_id,))
     db.run("UPDATE tickets SET device_id=NULL WHERE device_id=?", (dev_id,))
     db.run("UPDATE tasks SET device_id=NULL WHERE device_id=?", (dev_id,))
     db.run("UPDATE deployment_runs SET device_id=NULL WHERE device_id=?", (dev_id,))
@@ -499,7 +483,7 @@ def del_device(dev_id: int, user: dict = Depends(require("admin"))):
     return {"ok": True}
 
 
-@app.post("/api/devices/{dev_id}/test")
+@app.post("/api/devices/{dev_id}/test")   # "Ping agent"
 def device_test(dev_id: int, user: dict = Depends(require("technician"))):
     d = dev_or_404(dev_id)
     if d["os_family"] in mobile.MOBILE_FAMILIES:
@@ -1084,7 +1068,6 @@ def asset_snmp(aid: int, body: SnmpIn, user: dict = Depends(require("technician"
 class AdoptIn(BaseModel):
     name: Optional[str] = None
     os_family: Literal["windows", "linux", "macos"]
-    credential_id: int
 
 
 @app.post("/api/network/assets/{aid}/adopt")
@@ -1092,9 +1075,7 @@ def adopt(aid: int, body: AdoptIn, user: dict = Depends(require("technician"))):
     a = db.one("SELECT * FROM net_assets WHERE id=?", (aid,))
     if not a:
         raise HTTPException(404, "Not found")
-    if not db.one("SELECT 1 FROM credentials WHERE id=?", (body.credential_id,)):
-        raise HTTPException(400, "Credential not found")
-    did = live.adopt(a, body.os_family, body.credential_id, body.name, managed_by="manual")
+    did = live.adopt(a, body.os_family, body.name)
     log(user, "asset_adopt", a["address"])
     return {"device_id": did}
 
@@ -1140,6 +1121,7 @@ def add_monitor(body: MonitorIn, user: dict = Depends(require("technician"))):
 @app.delete("/api/network/monitors/{mid}")
 def del_monitor(mid: int, user: dict = Depends(require("technician"))):
     db.run("DELETE FROM monitors WHERE id=?", (mid,))
+    db.run("DELETE FROM uptime_log WHERE kind='monitor' AND ref=?", (mid,))
     return {"ok": True}
 
 

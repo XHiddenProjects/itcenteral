@@ -163,13 +163,13 @@ Object.assign(OD.acts, {
 });
 
 /* =========================================================== Network */
-let NT = 'discovery', NCREDS = [];
+let NT = 'discovery';
 OD.routes.network = { title: 'Network', crumb: 'Infrastructure', live: true, async render(el) { await paintNetwork(el); }, async live() { if (NT === 'discovery' || NT === 'map') await paintNetwork(); } };
 async function paintNetwork(el = $('#view')) {
   el.innerHTML = tabs([['discovery', 'Discovery'], ['map', 'Map'], ['monitors', 'Monitors'], ['tls', 'TLS certificates']], NT, 'nw-tab') + '<div id="nw-pane"></div>';
   const p = $('#nw-pane');
   if (NT === 'discovery') {
-    const rows = await api('/network/assets'); NCREDS = await api('/credentials').catch(() => []);
+    const rows = await api('/network/assets');
     p.innerHTML = `<div class="toolbar"><input id="cidr" placeholder="192.168.1.0/24" style="min-width:220px" aria-label="CIDR range" data-v="cidr">${OD.can('technician') ? btn('Discover hosts', 'nw-discover', { icon: 'play', cls: 'primary' }) : ''}<span class="muted">Agentless TCP probe of common management ports; private ranges only. Turn on live discovery in Settings to add hosts automatically.</span></div>
     <div class="card">${table([{ h: 'Address', f: r => `<b class="mono">${esc(r.address)}</b>` }, { h: 'Name', f: r => esc(r.hostname || '—') }, { h: 'MAC', f: r => `<span class="mono">${esc(r.mac || '—')}</span>${r.vendor ? `<div class="muted">${esc(r.vendor)}</div>` : ''}` }, { h: 'OS guess', f: r => esc(r.os_guess) },
       { h: 'Open ports', f: r => r.ports.map(x => `<span class="tag mono">${x}</span>`).join('') }, { h: 'SNMP', f: r => r.snmp.sysName ? `${esc(r.snmp.sysName)}<div class="muted">${esc((r.snmp.sysDescr || '').slice(0, 70))}</div>` : '—' },
@@ -195,8 +195,8 @@ Object.assign(OD.acts, {
   'nw-snmp': el => OD.modal({ title: 'SNMP v1/v2c query', ok: 'Query', body: field('Community string', 'community', { value: 'public' }) + '<p class="hint">SNMPv3 is not supported. Community strings are sent in clear text on UDP/161.</p>', onOk: async m => { const r = await api(`/network/assets/${el.dataset.id}/snmp`, { method: 'POST', body: OD.formData(m) }); OD.toast('sysName: ' + (r.sysName || '(empty)'), 'ok'); paintNetwork(); } }),
   'nw-adopt': el => {
     const a = $('#nw-pane')._rows.find(x => x.id === +el.dataset.id), guess = /windows/i.test(a.os_guess) ? 'windows' : /macos/i.test(a.os_guess) ? 'macos' : 'linux';
-    OD.modal({ title: 'Start managing ' + a.address, ok: 'Add to devices', body: field('Name', 'name', { value: a.hostname || a.address }) + field('Operating system', 'os_family', { value: guess, opts: [['windows', 'Windows'], ['linux', 'Linux'], ['macos', 'macOS']] }) + field('Credential', 'credential_id', { opts: NCREDS.map(c => [c.id, c.name]) }),
-      onOk: async m => { const f = OD.formData(m); if (!f.credential_id) throw new Error('Create a credential first (Settings → Credentials)'); const r = await api(`/network/assets/${a.id}/adopt`, { method: 'POST', body: { name: f.name, os_family: f.os_family, credential_id: +f.credential_id } }); OD.go('/devices/' + r.device_id); } });
+    OD.modal({ title: 'Start managing ' + a.address, ok: 'Add and install agent', body: field('Name', 'name', { value: a.hostname || a.address }) + field('Operating system', 'os_family', { value: guess, opts: [['windows', 'Windows'], ['linux', 'Linux'], ['macos', 'macOS']] }),
+      onOk: async m => { const f = OD.formData(m); const r = await api(`/network/assets/${a.id}/adopt`, { method: 'POST', body: { name: f.name, os_family: f.os_family, } }); OD.go('/agents'); OD.toast('Added. Install the agent on it to manage it.', 'ok'); } });
   },
   'mon-new': () => OD.modal({ title: 'Add monitor', ok: 'Add', body: field('Name', 'name', { req: true, v: 'max:80' }) + `<div class="row2">${field('Type', 'kind', { opts: [['ping', 'Ping (ICMP)'], ['tcp', 'TCP port'], ['http', 'HTTP(S) URL'], ['tls', 'TLS certificate expiry']] })}${field('Interval (seconds)', 'interval_s', { value: 300, type: 'number', v: 'range:30-86400' })}</div>` + field('Target', 'target', { ph: 'host, or https://url for HTTP', req: true, v: 'max:253' }) + field('Port (tcp/tls)', 'port', { type: 'number', v: 'port' }),
     onOk: async m => { const f = OD.formData(m); await api('/network/monitors', { method: 'POST', body: { ...f, interval_s: +f.interval_s, port: f.port ? +f.port : null } }); paintNetwork(); } }),
