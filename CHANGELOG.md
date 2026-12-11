@@ -32,6 +32,7 @@ ITCenteral moves from agentless (WinRM/SSH) to an **agent** model. Read the upgr
 - BBCode `[code]` blocks lost new lines and tabs, and `[mermaid]` blocks failed to render (line breaks were turned into `<br>` inside `<pre>`).
 - Deleted monitors and devices stayed in the uptime table.
 - CodeQL: backup path validation no longer uses a backtracking regular expression, and agent uploads are confined to the device's upload folder with a resolved-path check.
+- Restoring a backup onto the ITCenteral server now extracts into a named folder under `restores` in the data folder (CodeQL path alert); restoring onto an agent computer still accepts any folder.
 - A backup test that assumed Linux tools on the Windows CI runner.
 
 ### Upgrade notes

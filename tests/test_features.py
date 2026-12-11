@@ -1061,8 +1061,8 @@ def test_windows_plan_rules():
 
 def test_linux_files_backup_runs_and_expires_sets(client, admin, tmp_path):
     import shutil, time
-    if shutil.which("bash") is None or shutil.which("tar") is None:
-        import pytest; pytest.skip("needs bash and tar")
+    if os.name == "nt" or shutil.which("bash") is None or shutil.which("tar") is None:
+        import pytest; pytest.skip("tests the Linux/macOS backup script (Windows hosts use the PowerShell script)")
     src = tmp_path / "src"; (src / "sub").mkdir(parents=True)
     (src / "sub" / "a.txt").write_text("hello"); (src / "b.txt").write_text("b")
     dest = tmp_path / "dest"
@@ -1074,17 +1074,19 @@ def test_linux_files_backup_runs_and_expires_sets(client, admin, tmp_path):
     stems = {n.split("-")[2] + n.split("-")[3] for n in (f.name for f in dest.iterdir()) if n.endswith(".tar.gz")} if False else None
     sets = sorted({f.name[:len("itcenteral-backup-20260101-000000")] for f in dest.iterdir() if f.name.endswith(".tar.gz")})
     assert len(sets) == 2                                                 # retention keeps the newest two sets
-    assert any(f.name.endswith(".info.txt") for f in dest.iterdir()) or os.name == "nt"      # rebuild information is saved next to the archives
+    assert any(f.name.endswith(".info.txt") for f in dest.iterdir())      # rebuild information is saved next to the archives
     runs = client.get("/api/server/backups", headers=admin).json()["runs"]
     assert runs[0]["status"] == "ok" and runs[0]["size"] > 0
     # verify and restore an archive into an empty folder
     files = client.get("/api/server/backups", headers=admin).json()["files"]
     arc = next(f for f in files if f["name"].endswith("b.txt.tar.gz"))
     assert client.post("/api/server/backups/file/verify", headers=admin, json={"folder": arc["folder"], "name": arc["name"]}).json()["ok"]
-    out = tmp_path / "restored"
-    r = client.post("/api/server/backups/file/restore", headers=admin, json={"folder": arc["folder"], "name": arc["name"], "target": str(out)})
-    assert r.status_code == 200 and (out / "b.txt").read_text() == "b"
-    assert client.post("/api/server/backups/file/restore", headers=admin, json={"folder": arc["folder"], "name": arc["name"], "target": str(out)}).status_code == 400  # not empty
+    from app import config
+    out = config.DATA_DIR / "restores" / "restored"                      # restores on this server always land here, by folder name
+    r = client.post("/api/server/backups/file/restore", headers=admin, json={"folder": arc["folder"], "name": arc["name"], "target": str(tmp_path / "restored")})
+    assert r.status_code == 200 and (out / "b.txt").read_text() == "b"   # only the last part of the given path is used
+    assert client.post("/api/server/backups/file/restore", headers=admin, json={"folder": arc["folder"], "name": arc["name"], "target": "restored"}).status_code == 400  # not empty
+    assert client.post("/api/server/backups/file/restore", headers=admin, json={"folder": arc["folder"], "name": arc["name"], "target": ".."}).status_code == 400
 
 
 def test_sealed_archives_and_decrypt_script(client, admin, tmp_path, monkeypatch):
@@ -1118,3 +1120,4 @@ def test_uptime_forgets_deleted_monitors(client, admin):
     client.delete(f"/api/network/monitors/{mid}", headers=admin)
     assert not any(r["name"] == "Web server" for r in client.get("/api/server/uptime", headers=admin).json()["items"])
     assert not db.one("SELECT 1 FROM uptime_log WHERE kind='monitor' AND ref=?", (mid,))
+

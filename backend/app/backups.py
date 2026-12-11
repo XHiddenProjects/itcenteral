@@ -572,12 +572,17 @@ def restore_here(key: str, name: str, target: str, passphrase: str = "") -> dict
     """Extract an archive held on this server into a folder on this server (tar preserves ownership, permissions, ACLs)."""
     if not name.endswith((".tar.gz", ".tar.gz.itcbak")):
         raise UserError("Choose an archive (.tar.gz) to restore")
-    target = bkscripts.check_path(host_family(), target, "folder to restore into")
-    in_place = Path(target).resolve() in (Path("/"), Path(Path(target).anchor))
-    if in_place and not osbackup.is_elevated():
-        raise UserError("Restoring into the root of the system needs administrator/root rights")
-    Path(target).mkdir(parents=True, exist_ok=True)
-    if not in_place and any(Path(target).iterdir()):
+    # Restores on this server go into a sub-folder of <data folder>/restores, so a request can never write elsewhere.
+    # (Restoring onto a computer with an agent can use any folder, because the agent runs there.)
+    leaf = (target or "").strip().replace("\\", "/").rstrip("/").split("/")[-1]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", leaf):
+        raise UserError("Give a folder name using letters, numbers, dots, dashes or underscores, for example restore-1")
+    root = os.path.realpath(os.path.join(str(config.DATA_DIR), "restores"))
+    target = os.path.realpath(os.path.join(root, leaf))
+    if not target.startswith(root + os.sep):
+        raise UserError("Invalid folder name")
+    os.makedirs(target, exist_ok=True)
+    if os.listdir(target):
         raise UserError("Choose an empty folder, so nothing is overwritten")
     f = file_path(key, name)
     pw = passphrase or _passphrase()

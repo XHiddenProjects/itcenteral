@@ -118,7 +118,7 @@ def test_inventory_scan_stores_results(client, admin, device_id):
     assert t["status"] == "done", t["log"]
     d = client.get(f"/api/devices/{device_id}", headers=admin).json()
     assert d["status"] == "online" and d["last_scan"]
-    assert d["info"]["os_name"] and d["info"]["os_family"] == "linux"
+    assert d["info"]["os_name"] and d["info"]["os_family"] == ("linux" if IS_LINUX else "macos")
     assert d["compliance_score"] is not None and len(d["compliance"]) >= 10
     assert isinstance(client.get(f"/api/devices/{device_id}/software", headers=admin).json(), list)
 
@@ -169,7 +169,7 @@ def test_vuln_scan_builds_findings_offline(client, admin, device_id, monkeypatch
 
 
 def test_deployment_runs_through_the_agent(client, admin, device_id):
-    pid = client.post("/api/packages", headers=admin, json={"name": "echo-pkg", "defs": {"linux": {"type": "script", "script": "echo deploying; exit 0"}}}).json()["id"]
+    pid = client.post("/api/packages", headers=admin, json={"name": "echo-pkg", "defs": {k: {"type": "script", "script": "echo deploying; exit 0"} for k in ("linux", "macos")}}).json()["id"]
     did = client.post("/api/deployments", headers=admin, json={"package_id": pid, "action": "install", "device_ids": [device_id]}).json()["id"]
     for _ in range(60):
         d = client.get(f"/api/deployments/{did}", headers=admin).json()

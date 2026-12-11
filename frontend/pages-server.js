@@ -91,7 +91,7 @@ function planModal(plan) {
 }
 const fileKey = el => { const [folder, name] = el.dataset.id.split('|'); return { folder, name }; };
 const pickTarget = (title, onGo) => { const devs = (BK._devs || []).filter(d => d.agent && d.agent.installed);
-  const m = OD.modal({ title, ok: 'Restore', body: `<div class="stack">${field('Restore onto', 'dev', { opts: [['', 'This server'], ...devs.map(d => [d.id, d.name])] })}${field('Folder to restore into', 'target', { ph: '/restore/here  or  D:\\Restore', hint: 'Use an empty folder. Restoring to the root of a live system replaces files in place, so check first.', req: true })}</div>`,
+  const m = OD.modal({ title, ok: 'Restore', body: `<div class="stack">${field('Restore onto', 'dev', { opts: [['', 'This server'], ...devs.map(d => [d.id, d.name])] })}${field('Folder to restore into', 'target', { ph: '/restore/here  or  D:\\Restore', hint: 'On a computer: an empty full folder path. On this server: a folder name; files are extracted into the restores folder of the data folder.', req: true })}</div>`,
     onOk: async () => { try { await onGo(+$('[name=dev]', m.el).value || null, $('[name=target]', m.el).value.trim()); } catch (e) { OD.toast(e.message, 'err'); return false; } } }); };
 
 /* ---------- certificates ---------- */
