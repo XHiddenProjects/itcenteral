@@ -1237,3 +1237,28 @@ def test_python_plugins_ticket_sla_doc_activity_and_tagger(client, admin, viewer
     hooks.emit("device.created", {"device_id": did, "name": "tagme"})
     _t.sleep(0.4)
     assert db.one("SELECT tags FROM devices WHERE id=?", (did,))["tags"] == "mine,os:linux"
+
+
+def test_windows_inventory_is_tolerant_and_failed_scan_keeps_agent_device_online(monkeypatch):
+    import json, time
+    from app import collectors, connectors, db, agent
+    # partial answer (a domain controller without local users etc.): parsed, warnings kept
+    out = json.dumps({"info": {"hostname": "DC1", "os_name": "Windows Server 2022", "services": [], "disks": [{"drive": "C:", "fs": "NTFS", "size_gb": 100, "free_gb": 50}]},
+                      "security": {}, "software": [], "errors": ["guest: no local users", "bitlocker: not installed"]})
+    r = collectors.parse_windows(out)
+    assert r["info"]["hostname"] == "dc1" or r["info"]["hostname"].lower() == "dc1"
+    assert len(r["info"]["scan_warnings"]) == 2
+    # nothing useful at all: a clear error, not a KeyError
+    import pytest
+    with pytest.raises(connectors.ConnectError):
+        collectors.parse_windows(json.dumps({"info": {"hostname": "X"}, "security": {}, "software": [], "errors": ["os: access denied"]}))
+    # a scan failure must not flip a device whose agent is alive to offline
+    did = db.insert("devices", name="scanfail", address="10.8.8.8", os_family="windows", status="online", agent_token_hash="x", agent_seen=time.time(), created=time.time())
+    monkeypatch.setattr(collectors, "collect", lambda d: (_ for _ in ()).throw(connectors.ConnectError("Empty response")))
+    with pytest.raises(connectors.ConnectError):
+        collectors.scan_device(db.one("SELECT * FROM devices WHERE id=?", (did,)))
+    assert db.one("SELECT status FROM devices WHERE id=?", (did,))["status"] == "online"
+    db.update("devices", did, agent_seen=time.time() - 3600)
+    with pytest.raises(connectors.ConnectError):
+        collectors.scan_device(db.one("SELECT * FROM devices WHERE id=?", (did,)))
+    assert db.one("SELECT status FROM devices WHERE id=?", (did,))["status"] == "offline"

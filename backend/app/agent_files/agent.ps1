@@ -88,7 +88,7 @@ function Invoke-Job($id, $to, $payload) {
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
         $script = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload))
-        $pre = "`$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; `$OutputEncoding=[Text.Encoding]::UTF8`r`n"
+        $pre = "`$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; `$OutputEncoding=[Text.Encoding]::UTF8`r`n"
         [IO.File]::WriteAllText("$tmp\job.ps1", $pre + $script, (New-Object Text.UTF8Encoding($true)))
         $env:ITC_SERVER = $cfg.server; $env:ITC_TOKEN = $cfg.token; $env:ITC_PIN = [string]$cfg.pin; $env:ITC_JOB = [string]$id
         $p = Start-Process powershell.exe -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$tmp\job.ps1" `
@@ -107,7 +107,9 @@ function Invoke-Job($id, $to, $payload) {
         $err = if (Test-Path "$tmp\err.txt") { [IO.File]::ReadAllText("$tmp\err.txt") } else { '' }
         if ($out.Length -gt 1000000) { $out = $out.Substring($out.Length - 1000000) }
         if ($err.Length -gt 200000) { $err = $err.Substring($err.Length - 200000) }
-        Log "job $id finished with exit code $rc"
+        if (-not $out.Trim() -and -not $err.Trim()) { $err = "(the job printed nothing; exit code $rc)" }   # an empty answer is otherwise impossible to diagnose
+        Log "job $id finished with exit code $rc (output $($out.Length) chars, errors $($err.Length) chars)"
+        if ($err.Trim()) { Log ("job $id stderr: " + $err.Substring(0, [Math]::Min(300, $err.Length)).Replace("`r", ' ').Replace("`n", ' | ')) }
         $sent = $false
         foreach ($try in 1..4) {   # a lost result would make a finished job look failed, so retry
             try { Send 'POST' "$Api/result/${id}?rc=$rc" ($out + "`n-----ITC-STDERR-----`n" + $err) 120 | Out-Null; $sent = $true; break } catch { Start-Sleep -Seconds (5 * $try) }

@@ -7,39 +7,42 @@ from . import connectors, db, names
 
 # --------------------------------------------------------------------------- Windows
 WIN_SCRIPT = r"""
-$ErrorActionPreference='SilentlyContinue'; $ProgressPreference='SilentlyContinue'
-$os=Get-CimInstance Win32_OperatingSystem; $cs=Get-CimInstance Win32_ComputerSystem
-$bios=Get-CimInstance Win32_BIOS; $cpu=@(Get-CimInstance Win32_Processor)[0]
-$disks=@(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | % { @{drive=$_.DeviceID; fs=$_.FileSystem; size_gb=[math]::Round($_.Size/1GB,1); free_gb=[math]::Round($_.FreeSpace/1GB,1)} })
-$nics=@(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | % { @{name=$_.Description; mac=$_.MACAddress; ips=@($_.IPAddress); gw=@($_.DefaultIPGateway); dns=@($_.DNSServerSearchOrder)} })
-$paths='HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-$sw=@(Get-ItemProperty $paths | ? {$_.DisplayName} | % { @{name=[string]$_.DisplayName; version=[string]$_.DisplayVersion; publisher=[string]$_.Publisher} })
-$hot=@(Get-HotFix | % { @{id=$_.HotFixID; installed=[string]$_.InstalledOn} })
-$svc=@(Get-CimInstance Win32_Service | % { @{name=$_.Name; display=$_.DisplayName; state=$_.State; start=$_.StartMode} })
-$feat=@(); if(Get-Command Get-WindowsFeature){ $feat=@(Get-WindowsFeature | ? Installed | % Name) }
-$mp=Get-MpComputerStatus
+$ProgressPreference='SilentlyContinue'
+$script:errs=@()
+function S($n,[scriptblock]$b){ try { $ErrorActionPreference='Stop'; & $b } catch { $script:errs += ($n + ': ' + $_.Exception.Message) } finally { $ErrorActionPreference='Continue' } }
+$os=$null;$cs=$null;$bios=$null;$cpu=$null;$disks=@();$nics=@();$sw=@();$hot=@();$svc=@();$feat=@();$mp=$null;$sec=@{};
+S 'os' { $script:os=Get-CimInstance Win32_OperatingSystem; $script:cs=Get-CimInstance Win32_ComputerSystem }
+S 'bios' { $script:bios=Get-CimInstance Win32_BIOS; $script:cpu=@(Get-CimInstance Win32_Processor)[0] }
+S 'disks' { $script:disks=@(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | % { @{drive=$_.DeviceID; fs=$_.FileSystem; size_gb=[math]::Round($_.Size/1GB,1); free_gb=[math]::Round($_.FreeSpace/1GB,1)} }) }
+S 'nics' { $script:nics=@(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | % { @{name=[string]$_.Description; mac=[string]$_.MACAddress; ips=@($_.IPAddress); gw=@($_.DefaultIPGateway); dns=@($_.DNSServerSearchOrder)} }) }
+S 'software' { $paths='HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'; $script:sw=@(Get-ItemProperty $paths -ErrorAction SilentlyContinue | ? {$_.DisplayName} | % { @{name=[string]$_.DisplayName; version=[string]$_.DisplayVersion; publisher=[string]$_.Publisher} }) }
+S 'hotfixes' { $script:hot=@(Get-HotFix | % { @{id=[string]$_.HotFixID; installed=[string]$_.InstalledOn} }) }
+S 'services' { $script:svc=@(Get-CimInstance Win32_Service | % { @{name=[string]$_.Name; display=[string]$_.DisplayName; state=[string]$_.State; start=[string]$_.StartMode} }) }
+S 'features' { if(Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue){ $script:feat=@(Get-WindowsFeature | ? Installed | % { [string]$_.Name }) } }
+S 'defender' { $script:mp=Get-MpComputerStatus }
 $ts='HKLM:\System\CurrentControlSet\Control\Terminal Server'
-$sec=@{
- firewall=@(Get-NetFirewallProfile | % { @{name=[string]$_.Name; enabled=[bool]$_.Enabled} })
- defender=@{enabled=$mp.AntivirusEnabled; realtime=$mp.RealTimeProtectionEnabled; sig_age_days=$mp.AntivirusSignatureAge}
- bitlocker=@(Get-BitLockerVolume | % { @{mount=$_.MountPoint; protected=([string]$_.ProtectionStatus -eq 'On')} })
- smb1=(Get-SmbServerConfiguration).EnableSMB1Protocol
- rdp_enabled=((Get-ItemProperty $ts).fDenyTSConnections -eq 0)
- rdp_nla=((Get-ItemProperty "$ts\WinStations\RDP-Tcp").UserAuthentication -eq 1)
- uac=((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA -eq 1)
- guest_enabled=(Get-LocalUser -Name Guest).Enabled
- local_admins=@(Get-LocalGroupMember -Group Administrators | % { [string]$_.Name })
- autologon=((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon').AutoAdminLogon -eq '1')
- secure_boot=$(try{Confirm-SecureBootUEFI}catch{$null})
- reboot_pending=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
-}
+$sec=@{firewall=@();bitlocker=@();local_admins=@()}
+S 'firewall' { $sec.firewall=@(Get-NetFirewallProfile | % { @{name=[string]$_.Name; enabled=[bool]$_.Enabled} }) }
+S 'defender2' { if($mp){ $sec.defender=@{enabled=$mp.AntivirusEnabled; realtime=$mp.RealTimeProtectionEnabled; sig_age_days=$mp.AntivirusSignatureAge} } }
+S 'bitlocker' { $sec.bitlocker=@(Get-BitLockerVolume | % { @{mount=[string]$_.MountPoint; protected=([string]$_.ProtectionStatus -eq 'On')} }) }
+S 'smb1' { $sec.smb1=(Get-SmbServerConfiguration).EnableSMB1Protocol }
+S 'rdp' { $sec.rdp_enabled=((Get-ItemProperty $ts).fDenyTSConnections -eq 0); $sec.rdp_nla=((Get-ItemProperty "$ts\WinStations\RDP-Tcp").UserAuthentication -eq 1) }
+S 'uac' { $sec.uac=((Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System).EnableLUA -eq 1) }
+S 'guest' { $sec.guest_enabled=(Get-LocalUser -Name Guest).Enabled }
+S 'admins' { $sec.local_admins=@(Get-LocalGroupMember -Group Administrators | % { [string]$_.Name }) }
+S 'autologon' { $sec.autologon=((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon').AutoAdminLogon -eq '1') }
+S 'secureboot' { $sec.secure_boot=Confirm-SecureBootUEFI }
+S 'reboot' { $sec.reboot_pending=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') }
+$up=$null; if($os -and $os.LastBootUpTime){ $up=[int]((Get-Date)-$os.LastBootUpTime).TotalSeconds }
 $info=@{
- hostname=$env:COMPUTERNAME; os_name=$os.Caption; os_version=$os.Version; build=$os.BuildNumber; arch=$os.OSArchitecture
- manufacturer=$cs.Manufacturer; model=$cs.Model; serial=$bios.SerialNumber; cpu=$cpu.Name; cores=$cs.NumberOfLogicalProcessors
- ram_mb=[int]($cs.TotalPhysicalMemory/1MB); domain=$cs.Domain; domain_joined=$cs.PartOfDomain; domain_role=$cs.DomainRole
- uptime_s=[int]((Get-Date)-$os.LastBootUpTime).TotalSeconds; disks=$disks; nics=$nics; hotfixes=$hot; services=$svc; features=$feat
+ hostname=[string]$env:COMPUTERNAME; os_name=[string]$os.Caption; os_version=[string]$os.Version; build=[string]$os.BuildNumber; arch=[string]$os.OSArchitecture
+ manufacturer=[string]$cs.Manufacturer; model=[string]$cs.Model; serial=[string]$bios.SerialNumber; cpu=[string]$cpu.Name; cores=$cs.NumberOfLogicalProcessors
+ ram_mb=$(if($cs.TotalPhysicalMemory){[int]($cs.TotalPhysicalMemory/1MB)}else{$null}); domain=[string]$cs.Domain; domain_joined=$cs.PartOfDomain; domain_role=$cs.DomainRole
+ uptime_s=$up; disks=$disks; nics=$nics; hotfixes=$hot; services=$svc; features=$feat
 }
-@{info=$info; security=$sec; software=$sw} | ConvertTo-Json -Depth 7 -Compress
+$res=@{info=$info; security=$sec; software=$sw; errors=@($script:errs)}
+try { $json = $res | ConvertTo-Json -Depth 7 -Compress } catch { $json = (@{info=@{hostname=[string]$env:COMPUTERNAME}; security=@{}; software=@(); errors=@($script:errs + ('json: ' + $_.Exception.Message))} | ConvertTo-Json -Depth 4 -Compress) }
+[Console]::Out.Write($json)
 """
 
 # --------------------------------------------------------------------------- Linux
@@ -158,7 +161,11 @@ def parse_windows(stdout: str) -> dict:
     if start < 0:
         raise connectors.ConnectError("Windows collector returned no data")
     data = json.loads(stdout[start:])
-    info, sec = data["info"], data["security"]
+    info, sec = data.get("info") or {}, data.get("security") or {}
+    errs = [str(e) for e in as_list(data.get("errors"))]
+    if not info.get("os_name") and not info.get("services") and not info.get("disks"):
+        raise connectors.ConnectError("The computer answered but Windows would not report its inventory (" + ("; ".join(errs)[:300] or "no details") + ")")
+    info["scan_warnings"] = errs[:20]
     for k in ("disks", "nics", "hotfixes", "services", "features"):
         info[k] = as_list(info.get(k))
     for k in ("firewall", "bitlocker", "local_admins"):
@@ -302,7 +309,7 @@ def collect(device: dict) -> dict:
         if fam == "windows":
             r = c.run(WIN_SCRIPT, timeout=180)
             if not r.out.strip():
-                raise connectors.ConnectError(r.err.strip()[:300] or "Empty response from host")
+                raise connectors.ConnectError(r.err.strip()[:300] or f"The agent ran the inventory script but it printed nothing (exit code {r.rc}). See agent.log on the computer.")
             return parse_windows(r.out)
         script, parser = (LINUX_SCRIPT, parse_linux) if fam == "linux" else (MAC_SCRIPT, parse_macos)
         r = c.run(script, timeout=240, sudo=True)
@@ -336,8 +343,11 @@ def store(device_id: int, data: dict) -> None:
 def scan_device(device: dict) -> dict:
     try:
         data = collect(device)
-    except Exception as e:
-        db.update("devices", device["id"], status="offline")
+    except Exception:
+        # A failed scan is not proof that the computer is down: if its agent has reported in recently the device is online and the scan itself failed.
+        from . import agent
+        d = db.one("SELECT * FROM devices WHERE id=?", (device["id"],)) or device
+        db.update("devices", device["id"], status="online" if agent.online(d) else "offline")
         raise
     store(device["id"], data)
     return data

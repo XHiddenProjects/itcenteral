@@ -492,7 +492,7 @@ def device_test(dev_id: int, user: dict = Depends(require("technician"))):
         res = connectors.test(d)
     except Exception as e:  # noqa: BLE001
         diag = diagnose(e, f"connection test for {d['name']}")
-        db.update("devices", dev_id, status="offline", last_error=json.dumps(diag), last_error_at=now())
+        db.update("devices", dev_id, status="online" if agent.online(db.one("SELECT * FROM devices WHERE id=?", (dev_id,)) or d) else "offline", last_error=json.dumps(diag), last_error_at=now())
         raise HTTPException(502, f"{diag['message']} {diag['hint']} (ref {diag['ref']})")
     db.update("devices", dev_id, status="online", last_seen=now(), last_error=None, last_error_at=None)
     return res
