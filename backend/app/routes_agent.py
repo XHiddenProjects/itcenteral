@@ -241,6 +241,19 @@ def update_one(dev_id: int, user: dict = Depends(require("admin"))):
     return {"ok": True}
 
 
+@router.get("/{dev_id}/log")
+def agent_log(dev_id: int, user: dict = Depends(require("admin"))):
+    """The last lines of the agent's own diagnostic log (agent.log), read through the agent."""
+    d = dev_or_404(dev_id)
+    if d["os_family"] == "windows":
+        script = "$f = 'C:\\ProgramData\\ITCenteral\\agent\\agent.log'; if (Test-Path $f) { Get-Content -Tail 300 -Encoding UTF8 $f } else { 'No agent.log yet.' }"
+    else:
+        script = "for f in /opt/itcenteral/agent.log /usr/local/itcenteral/agent.log; do [ -f \"$f\" ] && { tail -n 300 \"$f\"; exit 0; }; done; echo 'No agent.log yet.'"
+    r = agent.run(d, script, timeout=30, actor=user["username"])
+    log(user, "agent_log_view", d["name"])
+    return {"device": d["name"], "text": (r.out or r.err or "").strip()[-30000:]}
+
+
 @router.post("/{dev_id}/remove")
 def remove_one(dev_id: int, user: dict = Depends(require("admin"))):
     d = dev_or_404(dev_id)

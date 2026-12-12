@@ -217,3 +217,46 @@ def test_silent_agent_job_is_expired_with_a_clear_reason(client, admin, device_i
                     timeout=60, actor="t", expires=time.time() - 300, beat=time.time() - agent.STALL_AFTER - 5)
     j = agent.wait_for(jid)
     assert j["status"] == "expired"
+
+
+def test_heartbeat_keeps_a_busy_agent_online_and_busy_is_explained(client, admin, device_id, monkeypatch):
+    import time
+    from app import agent, db
+    ghost = db.insert("devices", name="ghost-busy", address="ghost.invalid", os_family="linux", protocol="agent", status="online", agent_token_hash="x" * 64, agent_seen=time.time() - 500)
+    jid = db.insert("agent_jobs", device_id=ghost, kind="script", payload="", status="sent", created=time.time(), started=time.time() - 30, timeout=600, actor="t", expires=time.time() + 600)
+    assert agent.beat(jid, ghost, "working 10%")
+    dd = db.one("SELECT agent_seen,status FROM devices WHERE id=?", (ghost,))
+    assert time.time() - dd["agent_seen"] < 5 and dd["status"] == "online"       # a heartbeat counts as being seen
+    monkeypatch.setattr(agent, "PICKUP_WITHIN", 1)
+    try:
+        agent.run(db.one("SELECT * FROM devices WHERE id=?", (ghost,)), "echo x", timeout=10)
+        assert False, "a busy agent cannot take a second job"
+    except agent.AgentError as e:
+        assert "busy with another job" in str(e)
+    db.run("DELETE FROM agent_jobs WHERE device_id=?", (ghost,)); db.run("DELETE FROM devices WHERE id=?", (ghost,))
+
+
+def test_agent_writes_agent_log(client, admin, device_id, agent_proc):
+    import glob, tempfile, os
+    from app import agent
+    logs = glob.glob(os.path.join(tempfile.gettempdir(), "pytest-of-*", "pytest-current", "agent*", "agent.log"))
+    assert logs, "agent.log should sit next to the agent script"
+    text = open(logs[0]).read()
+    assert "enrolment succeeded" in text and "starting" in text and "started" in text      # enrolment, start-up and the jobs the earlier tests ran
+    r = client.get(f"/api/agent/{device_id}/log", headers=admin)                              # the console can read it through the agent
+    assert r.status_code == 200 and "text" in r.json()
+
+
+def test_finishing_a_job_marks_the_agent_seen_and_old_agents_are_busy_not_offline(client, admin, device_id):
+    import time
+    from app import agent, db
+    ghost = db.insert("devices", name="ghost-old", address="ghost2.invalid", os_family="linux", protocol="agent", status="online", agent_token_hash="y" * 64, agent_seen=time.time() - 200)
+    jid = db.insert("agent_jobs", device_id=ghost, kind="script", payload="", status="sent", created=time.time(), started=time.time() - 150, timeout=180, actor="t", expires=time.time() + 600)
+    try:
+        agent.run(db.one("SELECT * FROM devices WHERE id=?", (ghost,)), "echo x", timeout=10)
+        assert False
+    except agent.AgentError as e:
+        assert "busy with another job" in str(e) and "offline" not in str(e)      # silent only because it is working
+    assert agent.finish(jid, ghost, 0, "ok")
+    assert agent.online(db.one("SELECT * FROM devices WHERE id=?", (ghost,)))      # its result proves it is alive
+    db.run("DELETE FROM agent_jobs WHERE device_id=?", (ghost,)); db.run("DELETE FROM devices WHERE id=?", (ghost,))

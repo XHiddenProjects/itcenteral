@@ -46,7 +46,7 @@ async function paint() {
       { h: 'Version', f: a => esc(a.version || '—') + (a.outdated ? ' ' + badge('update', 'warn') : '') },
       { h: 'Last contact', f: a => esc(ago(a.last_seen)) },
       { h: 'Status', f: a => badge(a.online ? 'online' : 'offline', a.online ? 'ok' : 'fail') },
-      { h: '', cls: 'right', f: a => `${btn('', 'ag-ping', { id: a.id, cls: 'sm', icon: 'activity', extra: 'title="Ping agent" aria-label="Ping agent"' })}${btn('', 'ag-upd', { id: a.id, cls: 'sm', icon: 'refresh', extra: 'title="Update agent" aria-label="Update agent"' })}${btn('', 'ag-rm', { id: a.id, cls: 'sm danger', icon: 'trash', extra: 'title="Uninstall agent" aria-label="Uninstall agent"' })}` },
+      { h: '', cls: 'right', f: a => `${btn('', 'ag-log', { id: a.id, cls: 'sm', icon: 'list', extra: 'title="View agent log" aria-label="View agent log"' })}${btn('', 'ag-ping', { id: a.id, cls: 'sm', icon: 'activity', extra: 'title="Ping agent" aria-label="Ping agent"' })}${btn('', 'ag-upd', { id: a.id, cls: 'sm', icon: 'refresh', extra: 'title="Update agent" aria-label="Update agent"' })}${btn('', 'ag-rm', { id: a.id, cls: 'sm danger', icon: 'trash', extra: 'title="Uninstall agent" aria-label="Uninstall agent"' })}` },
     ], o.agents, { empty: 'No agents yet. Download an installer above and run it on a computer.' })}</div>`;
 }
 
@@ -68,6 +68,7 @@ Object.assign(OD.acts, {
   'ag-auto': async el => { await api('/agent/settings', { method: 'PUT', body: { autoupdate: el.checked } }); OD.toast('Saved', 'ok'); },
   'ag-update-all': async () => { const o = await api('/agent'); for (const a of o.agents.filter(x => x.outdated)) await api(`/agent/${a.id}/update`, { method: 'POST' }); OD.toast('Updates queued; agents restart within a minute', 'ok'); setTimeout(paint, 3000); },
   'ag-upd': async el => { await api(`/agent/${el.dataset.id}/update`, { method: 'POST' }); OD.toast('Update queued', 'ok'); },
+  'ag-log': async el => { try { const r = await api(`/agent/${el.dataset.id}/log`); OD.modal({ title: 'Agent log: ' + r.device, wide: true, footer: false, body: `<pre class="out" style="max-height:60vh;overflow:auto">${esc(r.text || 'The log is empty.')}</pre><p class="hint">Newest entries are at the bottom. The same file is on the computer in the agent's folder as <code>agent.log</code>.</p>` }); } catch (e) { OD.toast(e.message, 'err'); } },
   'ag-ping': async el => { const r = await api(`/devices/${el.dataset.id}/test`, { method: 'POST' }); OD.toast(`Agent ${r.agent_version || ''} answered in ${r.latency_ms} ms`, 'ok'); },
   'ag-rm': el => OD.confirm('Uninstall the agent from this computer?', async () => { await api(`/agent/${el.dataset.id}/remove`, { method: 'POST' }); OD.toast('Uninstall queued', 'ok'); setTimeout(paint, 3000); }, { ok: 'Uninstall', body: 'The agent removes itself the next time it checks in. The device stays in the list until you delete it.' }),
 });

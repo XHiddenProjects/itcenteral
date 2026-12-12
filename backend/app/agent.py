@@ -185,6 +185,8 @@ def finish(job_id: int, device_id: int, rc: int, body: str) -> bool:
         out, _, err = body.partition(STDERR_MARK)
     cur = db.conn().execute("UPDATE agent_jobs SET status=?, finished=?, rc=?, out=?, err=? WHERE id=? AND device_id=? AND status='sent'",
                             ("done" if rc == 0 else "failed", time.time(), rc, out[-400000:], err[-100000:], job_id, device_id))
+    # An agent that is posting a result is alive. Without this a job longer than the offline limit made the very next request fail as "offline".
+    db.conn().execute("UPDATE devices SET agent_seen=?, status='online' WHERE id=?", (time.time(), device_id))
     return bool(cur.rowcount)
 
 
@@ -193,7 +195,10 @@ STALL_AFTER = 150             # seconds without a sign of life from an agent tha
 
 def beat(job_id: int, device_id: int, tail: str) -> bool:
     """The agent says it is still running the job and sends the end of the output so far."""
-    cur = db.conn().execute("UPDATE agent_jobs SET beat=?, tail=? WHERE id=? AND device_id=? AND status='sent'", (time.time(), tail[-6000:], job_id, device_id))
+    now = time.time()
+    cur = db.conn().execute("UPDATE agent_jobs SET beat=?, tail=? WHERE id=? AND device_id=? AND status='sent'", (now, tail[-6000:], job_id, device_id))
+    if cur.rowcount:   # a busy agent is a living agent
+        db.conn().execute("UPDATE devices SET agent_seen=?, status='online' WHERE id=?", (now, device_id))
     return bool(cur.rowcount)
 
 
@@ -250,7 +255,10 @@ def run(device: dict, script: str, timeout: int = 120, actor: str = "system", qu
     if not d.get("agent_token_hash"):
         raise AgentError("This device has no agent yet. Download the installer for its operating system from the Agents page and run it on the device.")
     if not queue and not online(d):
-        raise AgentError(f"The agent on {d['name']} is offline (last seen {age(d.get('agent_seen'))}). Check that the device is on and can reach this server.")
+        busy = db.one("SELECT id, started, timeout FROM agent_jobs WHERE device_id=? AND status='sent' AND started>? ORDER BY id LIMIT 1", (d["id"], time.time() - 3600))
+        if busy and time.time() - (busy["started"] or 0) < int(busy["timeout"] or 300) + 90:   # an older agent is silent while it works
+            raise AgentError(f"The agent on {d['name']} is busy with another job (running for {int(time.time() - busy['started'])} s). Try again in a moment.")
+        raise AgentError(f"The agent on {d['name']} is offline (last seen {age(d.get('agent_seen'))}). Check that the device is on and can reach this server. After a restart it can take a minute to return; if it does not, see agent.log in the agent's folder or run the installer again.")
     jid = enqueue(d["id"], "script", script, timeout, actor, ttl=86400 if queue else 0)
     if not wait:
         return Result(0, f"queued job {jid}")
@@ -259,7 +267,10 @@ def run(device: dict, script: str, timeout: int = 120, actor: str = "system", qu
         if j["started"]:
             quiet = int(time.time() - (j.get("beat") or j["started"]))
             raise AgentError(f"The agent on {d['name']} went silent while the job was running (nothing heard for {quiet} s). The computer may have restarted or lost its network connection; the job was not finished.")
-        raise AgentError(f"The agent on {d['name']} did not pick up the job (last seen {age(d.get('agent_seen'))}).")
+        busy = db.one("SELECT id, started FROM agent_jobs WHERE device_id=? AND status='sent' ORDER BY id LIMIT 1", (d["id"],))
+        if busy:
+            raise AgentError(f"The agent on {d['name']} is busy with another job (running for {int(time.time() - (busy['started'] or time.time()))} s). Try again in a moment.")
+        raise AgentError(f"The agent on {d['name']} did not pick up the job (last seen {age(d.get('agent_seen'))}). If this computer was restarted, wait a minute; if it stays quiet, see agent.log in the agent's folder (Windows: C:\\ProgramData\\ITCenteral\\agent) or run the installer again.")
     return Result(j["rc"] if j["rc"] is not None else 1, j["out"] or "", j["err"] or "")
 
 
@@ -368,7 +379,7 @@ Write-Host 'Enrolling with @SERVER@ ...'
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Dir\agent.ps1" -Enroll
 if ($LASTEXITCODE -ne 0) { Write-Error 'Enrolment failed. Check the server address, the firewall and that this installer has not expired.'; exit 1 }
 $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Dir\agent.ps1`""
-$trg = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)))
+$trg = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)))
 $set = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $Task -Action $act -Trigger $trg -Settings $set -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
 Start-ScheduledTask -TaskName $Task

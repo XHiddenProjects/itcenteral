@@ -3,6 +3,23 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.3] - 2026-12-12
+
+### Added
+
+- **`agent.log` on every agent computer.** Windows (`C:\ProgramData\ITCenteral\agent\agent.log`), Linux (`/opt/itcenteral/agent.log`) and macOS (`/usr/local/itcenteral/agent.log`) agents keep a small diagnostic log (under 200 KB, readable by SYSTEM/root only) with start-up, enrolment, updates, job start/finish, connection loss and restore, and refused-token entries.
+- **View agent log from the console.** A log button on the Agents page and an *Agent log* button on a device's Agent card show the last 300 lines through the agent (administrators; audited as `agent_log_view`).
+- Phones and tablets have no agent, so they have no agent log.
+
+### Fixed
+
+- **A restarted computer stayed "offline" for ten minutes or more** (`The agent on DC1 is offline (last seen 10 min ago)`, `did not pick up the job`). Causes addressed:
+  - The Windows agent's scheduled task re-checked only every 5 minutes, and a self-update waited for that check. It now checks every minute, and an agent repairs an older task itself the next time it starts.
+  - A busy agent (running a long job) was shown as offline because it was not polling. Heartbeats from a running job now count as being seen, and a second request to a busy agent says "busy with another job (running for N s)" instead of "did not pick up".
+  - An agent whose token the server refuses (revoked, or the server was reset) retried only every 5 minutes without saying why; it now retries every minute and logs the reason.
+- Offline and not-picked-up messages now say what to do after a restart and where to look.
+- **A scan failed with "The agent on DC1 is offline (last seen 2 min ago)" right after its own inventory step had worked.** An agent is only seen when it polls, and an older agent does not poll while it runs a job, so a job longer than 75 seconds made the next request in the same scan look offline. Now an agent that posts a job result counts as seen at that moment, and a request to an older agent that is silent only because it is busy reports "busy with another job" instead of "offline".
+
 ## [1.0.2] - 2026-12-11
 
 ### Added
@@ -411,6 +428,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[1.0.3]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.3
 [1.0.2]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.2
 [1.0.1]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.1
 [1.0.0]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.0

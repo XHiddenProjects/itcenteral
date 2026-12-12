@@ -5,6 +5,15 @@ $ProgressPreference = 'SilentlyContinue'
 $AgentVersion = '__VERSION__'
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ConfPath = Join-Path $Dir 'agent.json'
+$LogPath = Join-Path $Dir 'agent.log'
+function Log([string]$m) {   # a small diagnostic log next to the agent (kept under 200 KB) to see why a computer went quiet
+    try {
+        if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 200000) { Move-Item -Force $LogPath "$LogPath.old" }
+        Add-Content -Path $LogPath -Value ((Get-Date -Format 's') + ' ' + $m) -Encoding UTF8
+    } catch {}
+}
+trap { Log ('fatal: ' + $_); exit 1 }
+Log "agent __VERSION__ starting"
 $cfg = Get-Content -Raw -Encoding UTF8 $ConfPath | ConvertFrom-Json
 $Api = ($cfg.server.TrimEnd('/')) + '/api/agent'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -85,6 +94,7 @@ function Invoke-Job($id, $to, $payload) {
         $p = Start-Process powershell.exe -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$tmp\job.ps1" `
             -RedirectStandardOutput "$tmp\out.txt" -RedirectStandardError "$tmp\err.txt" -PassThru -WindowStyle Hidden
         $null = $p.Handle   # keeps the exit code readable once the process has ended
+        Log "job $id started (limit $to s)"
         $deadline = (Get-Date).AddSeconds([int]$to); $done = $false
         while (-not $done) {
             $left = [int]($deadline - (Get-Date)).TotalMilliseconds
@@ -97,6 +107,7 @@ function Invoke-Job($id, $to, $payload) {
         $err = if (Test-Path "$tmp\err.txt") { [IO.File]::ReadAllText("$tmp\err.txt") } else { '' }
         if ($out.Length -gt 1000000) { $out = $out.Substring($out.Length - 1000000) }
         if ($err.Length -gt 200000) { $err = $err.Substring($err.Length - 200000) }
+        Log "job $id finished with exit code $rc"
         $sent = $false
         foreach ($try in 1..4) {   # a lost result would make a finished job look failed, so retry
             try { Send 'POST' "$Api/result/${id}?rc=$rc" ($out + "`n-----ITC-STDERR-----`n" + $err) 120 | Out-Null; $sent = $true; break } catch { Start-Sleep -Seconds (5 * $try) }
@@ -105,6 +116,7 @@ function Invoke-Job($id, $to, $payload) {
 }
 
 function Update-Agent {
+    Log 'updating the agent'
     $r = Invoke-WebRequest -UseBasicParsing -Uri "$Api/update/windows" -Headers @{ Authorization = "Bearer $($cfg.token)" } -TimeoutSec 120
     $text = $r.Content
     if ($text -match 'ITCenteral agent') {
@@ -114,10 +126,21 @@ function Update-Agent {
     }
 }
 
+try {   # make sure the scheduled task brings a stopped agent back within a minute
+    $t = Get-ScheduledTask -TaskName 'ITCenteral Agent' -ErrorAction Stop
+    $rep = @($t.Triggers | Where-Object { $_.Repetition -and $_.Repetition.Interval }) | Select-Object -First 1
+    if (-not $rep -or $rep.Repetition.Interval -ne 'PT1M') {
+        $trg = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)))
+        Set-ScheduledTask -TaskName 'ITCenteral Agent' -Trigger $trg | Out-Null
+        Log 'scheduled task now restarts the agent every minute if it is not running'
+    }
+} catch { Log ('could not check the scheduled task: ' + $_.Exception.Message) }
+
 $fails = 0
 while ($true) {
     try {
         $r = Send 'POST' "$Api/poll?wait=20" (Get-Status) 50
+        if ($fails -gt 0) { Log 'connection to the server restored' }
         $fails = 0
         if ($r.StatusCode -eq 200 -and $r.Content) {
             $head, $payload = ($r.Content -split "`n---`n", 2)
@@ -132,7 +155,7 @@ while ($true) {
     } catch {
         $code = 0
         if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
-        if ($code -eq 401 -or $code -eq 403) { Start-Sleep -Seconds 300 }
-        else { $fails = [Math]::Min($fails + 1, 6); Start-Sleep -Seconds ($fails * 10) }
+        if ($code -eq 401 -or $code -eq 403) { if ($fails -eq 0) { Log 'the server refused this agent (token revoked or the server was reset): reinstall the agent from the Agents page' }; $fails = 1; Start-Sleep -Seconds 60 }
+        else { if ($fails -eq 0) { Log ('cannot reach the server: ' + $_.Exception.Message) }; $fails = [Math]::Min($fails + 1, 6); Start-Sleep -Seconds ($fails * 10) }
     }
 }
