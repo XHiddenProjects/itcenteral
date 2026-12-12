@@ -2,7 +2,15 @@
 
 A plugin is a folder with a `plugin.json`. It can add **themes**, **styles**, **UI scripts** (new pages, reactions to live events, custom form validators) and, if an administrator allows it, **server-side Python hooks**.
 
-Manage plugins in **Settings → Plugins**. Examples live in the repository's `plugins/` folder: `theme-swapper`, `gps`, `hello-page` and `python-audit-log`.
+Manage plugins in **Settings → Plugins**. Examples live in the repository's `plugins/` folder: `theme-swapper`, `gps`, `hello-page`, `python-audit-log`, `alert-tickets`, `device-tagger`, `ticket-sla`, `doc-activity`, `fleet-snapshot` and `scratchpad`.
+
+| Plugin | Kind | What it does |
+|---|---|---|
+| `device-tagger` | Python hook | Adds `os:<family>` to new and enrolled devices; keeps your own tags. |
+| `ticket-sla` | Python route + page | Lists open tickets past their priority's target (urgent 4 h, high 8 h, normal 24 h, low 72 h); administrators edit targets. Read-only. |
+| `doc-activity` | Python hook + page | Recently saved documentation pages, filtered by what the viewer may see (restricted and password-protected pages are left out). |
+| `fleet-snapshot` | Browser only | Device counts by status and operating system. |
+| `scratchpad` | Browser only | Private notes kept in the viewer's own browser, never sent to the server. |
 
 ## Where plugins live
 

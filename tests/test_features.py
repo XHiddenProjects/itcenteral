@@ -194,7 +194,7 @@ def test_plugin_install_is_static_only(client, admin):
 def test_builtin_example_plugins_are_valid():
     from app import plugins
     found = plugins.discover()
-    for pid in ("theme-swapper", "hello-page", "python-audit-log", "alert-tickets"):
+    for pid in ("theme-swapper", "hello-page", "python-audit-log", "alert-tickets", "device-tagger", "ticket-sla", "doc-activity", "fleet-snapshot", "scratchpad"):
         assert pid in found, pid
 
 
@@ -1144,3 +1144,96 @@ def test_windows_backup_script_judges_success_by_wbadmin_result():
     s = bkscripts.backup_script("windows", "full", [], "local", "E:", 3, 0)
     assert "$ErrorActionPreference = 'Continue'" in s and "completed successfully" in s     # stderr progress cannot abort it, a reported success counts
     assert s.rstrip().endswith("exit 0") and "Could not remove old versions" in s            # trimming old versions never fails a finished backup
+
+
+def test_docs_access_restrictions(client, admin, viewer, tech):
+    sid = client.post("/api/docs/spaces", headers=admin, json={"name": "Restricted space"}).json()["id"]
+    open_p = client.post("/api/docs/pages", headers=admin, json={"space_id": sid, "title": "Open page", "body": "hello"}).json()["id"]
+    sec = client.post("/api/docs/pages", headers=admin, json={"space_id": sid, "title": "Network passwords", "body": "zebra-secret", "access": {"roles": ["technician"], "users": []}}).json()["id"]
+    child = client.post("/api/docs/pages", headers=admin, json={"space_id": sid, "title": "Child of secret", "body": "zebra-child", "parent_id": sec}).json()["id"]
+    # the technician role may read it; a viewer may not, and does not even see it listed or in search
+    assert client.get(f"/api/docs/pages/{sec}", headers=tech).status_code == 200
+    assert client.get(f"/api/docs/pages/{sec}", headers=viewer).status_code == 403
+    assert client.get(f"/api/docs/pages/{child}", headers=viewer).status_code == 403      # a restriction covers the pages below it
+    titles = [p["title"] for p in client.get(f"/api/docs/spaces/{sid}/pages", headers=viewer).json()]
+    assert titles == ["Open page"]
+    assert "zebra" not in json.dumps(client.get("/api/docs/search?q=zebra", headers=viewer).json())
+    assert client.get(f"/api/docs/pages/{sec}/versions", headers=viewer).status_code == 403
+    assert client.put(f"/api/docs/pages/{sec}", headers=tech, json={"title": "x", "body": "y", "space_id": sid}).status_code == 200
+    # a named user gets in even without the role; unknown roles and users are refused
+    assert client.put(f"/api/docs/pages/{sec}", headers=admin, json={"title": "Network passwords", "body": "zebra-secret", "access": {"roles": [], "users": ["vera"]}}).status_code == 200
+    assert client.get(f"/api/docs/pages/{sec}", headers=viewer).status_code == 200
+    assert client.get(f"/api/docs/pages/{sec}", headers=tech).status_code == 403
+    assert client.get(f"/api/docs/pages/{sec}", headers=admin).status_code == 200          # administrators are never locked out
+    assert client.put(f"/api/docs/pages/{sec}", headers=admin, json={"title": "n", "body": "b", "access": {"roles": ["nope"], "users": []}}).status_code == 400
+    # a restricted space disappears for everyone else, and cannot be published
+    assert client.put(f"/api/docs/spaces/{sid}", headers=admin, json={"name": "Restricted space", "editor": "markdown", "access": {"roles": ["admin"], "users": []}}).status_code == 200
+    assert sid not in [s["id"] for s in client.get("/api/docs/spaces", headers=viewer).json()]
+    assert client.get(f"/api/docs/pages/{open_p}", headers=viewer).status_code == 403
+    assert client.post(f"/api/docs/spaces/{sid}/publish", headers=admin, json={}).status_code == 400
+    opts = client.get("/api/docs/access-options", headers=tech).json()
+    assert "viewer" in opts["roles"] and "vera" in opts["users"]
+
+
+# ----------------------------------------------------------------------------------------------- v1.0.4 plugins
+def test_new_plugins_are_valid_and_assets_exist():
+    from pathlib import Path
+    from app import plugins
+    found = plugins.discover()
+    for pid in ("device-tagger", "ticket-sla", "doc-activity", "fleet-snapshot", "scratchpad"):
+        p = found[pid]
+        for rel in p["manifest"].get("ui", {}).get("scripts", []):
+            assert (Path(p["dir"]) / rel).is_file(), (pid, rel)
+        assert not p["manifest"].get("trusted_builtin")   # none of them bypasses the Python-plugins switch
+
+
+def test_python_plugins_ticket_sla_doc_activity_and_tagger(client, admin, viewer, tech):
+    import time
+    from app import db
+    assert client.put("/api/plugins/allow-python", headers=admin, json={"allow": True}).status_code == 200
+    for pid in ("ticket-sla", "doc-activity", "device-tagger"):
+        assert client.put(f"/api/plugins/{pid}/enabled", headers=admin, json={"enabled": True}).status_code == 200
+    # --- ticket SLA: only open tickets past their priority target are listed; only admins change targets
+    old = time.time() - 30 * 3600
+    t1 = db.insert("tickets", title="sla-old-normal", priority="normal", status="open", created=old, updated=old)
+    t2 = db.insert("tickets", title="sla-old-low", priority="low", status="open", created=old, updated=old)
+    t3 = db.insert("tickets", title="sla-old-closed", priority="normal", status="closed", created=old, updated=old)
+    ids = [t["id"] for t in client.get("/api/x/ticket-sla/overdue", headers=viewer).json()["tickets"]]
+    assert t1 in ids and t2 not in ids and t3 not in ids
+    assert client.post("/api/x/ticket-sla/targets", headers=tech, json={"low": 5}).status_code == 403
+    assert client.post("/api/x/ticket-sla/targets", headers=admin, json={"low": 0}).status_code >= 400
+    assert client.post("/api/x/ticket-sla/targets", headers=admin, json={"low": 5}).status_code == 200
+    assert t2 in [t["id"] for t in client.get("/api/x/ticket-sla/overdue", headers=viewer).json()["tickets"]]
+    for i in range(12):
+        db.insert("tickets", title=f"sla-bulk-{i}", priority="urgent", status="open", created=old, updated=old)
+    pg1 = client.get("/api/x/ticket-sla/overdue", headers=viewer).json()
+    pg2 = client.get("/api/x/ticket-sla/overdue?page=2", headers=viewer).json()
+    assert len(pg1["tickets"]) == 10 and pg1["total"] >= 14 and pg2["page"] == 2 and pg2["tickets"]
+    assert not {t["id"] for t in pg1["tickets"]} & {t["id"] for t in pg2["tickets"]}
+    assert client.get("/api/x/ticket-sla/overdue?page=abc", headers=viewer).json()["page"] == 1
+    # --- doc activity never shows pages the caller may not see
+    sid = client.post("/api/docs/spaces", headers=admin, json={"name": "Activity space"}).json()["id"]
+    pub = client.post("/api/docs/pages", headers=admin, json={"space_id": sid, "title": "Visible activity page", "body": "a"}).json()["id"]
+    sec = client.post("/api/docs/pages", headers=admin, json={"space_id": sid, "title": "Techs only activity page", "body": "b", "access": {"roles": ["technician"], "users": []}}).json()["id"]
+    import time as _t
+    for _ in range(50):
+        r = client.get("/api/x/doc-activity/recent", headers=tech).json()["pages"]
+        if {p["page_id"] for p in r} >= {pub, sec}:
+            break
+        _t.sleep(0.1)
+    assert {p["page_id"] for p in r} >= {pub, sec}
+    v = client.get("/api/x/doc-activity/recent", headers=viewer).json()["pages"]
+    assert pub in [p["page_id"] for p in v] and sec not in [p["page_id"] for p in v]
+    # --- device tagger adds os:<family> once and keeps existing tags
+    did = db.insert("devices", name="tagme", address="10.9.9.9", os_family="Linux", tags="mine", created=time.time())
+    from app import hooks
+    hooks.emit("device.created", {"device_id": did, "name": "tagme"})
+    for _ in range(50):
+        tags = db.one("SELECT tags FROM devices WHERE id=?", (did,))["tags"]
+        if "os:linux" in tags:
+            break
+        _t.sleep(0.1)
+    assert tags == "mine,os:linux"
+    hooks.emit("device.created", {"device_id": did, "name": "tagme"})
+    _t.sleep(0.4)
+    assert db.one("SELECT tags FROM devices WHERE id=?", (did,))["tags"] == "mine,os:linux"

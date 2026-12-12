@@ -8,7 +8,7 @@ Only the **latest release** receives security fixes. Please update (Settings →
 
 | Version | Supported |
 |---|---|
-| Latest release (currently 1.0.3) | Yes |
+| Latest release (currently 1.0.4) | Yes |
 | Older releases | No |
 
 ## Verifying downloads
@@ -26,6 +26,8 @@ Installers are **unsigned** unless the maintainers configure code-signing secret
 
 - **MFA:** optional TOTP (RFC 6238) with single-use backup codes. A code cannot be replayed, failed attempts are rate limited, and an administrator can reset a user's MFA. Administrators can require MFA for everyone.
 - **API keys:** personal `itc_...` keys act with their owner's role. They are shown once and stored only as hashes. A key cannot manage MFA or create other keys, and revoking a key takes effect immediately.
+- **Documentation access restrictions:** a space or page can be limited to roles and/or named people. This is enforced on the server for every read (page, list, search, versions, exports) and write, and a restriction on a page covers its sub-pages. Administrators (built-in admin role) always have access, and a page's author keeps access to their own page, so a restriction is **not a way to hide content from administrators or from anyone with database or backup access**. Restricted spaces and pages are never published. Restrictions and passwords are independent: a restricted page can also have a password.
+- **Bundled plugins (1.0.4):** `ticket-sla` and `doc-activity` expose read-only routes to signed-in users (`doc-activity` filters by the caller's documentation access and stores only page ids and times); `ticket-sla` targets can be changed by administrators only. `device-tagger` writes only the `tags` column of devices. `fleet-snapshot` and `scratchpad` are browser-only; scratchpad notes stay in the browser's local storage on that computer and are not encrypted, so do not keep passwords in them. None of them bypasses the "allow Python plugins" switch.
 - **Documentation passwords:** these are an **access barrier inside ITCenteral, not encryption at rest**. Locked content is withheld from the API, search and exports until unlocked, and unlock tokens are bound to the user who unlocked. Anyone with access to the database file or a backup can read the text. Do not store secrets in documents; use the credential vault.
 - **Plugins:** static plugins (themes, UI scripts) run in the browser with the signed-in user's permissions. Python plugins run inside the server with full server privileges, are **off by default**, and can never be installed from the browser. Only install plugins you have read. See `docs/PLUGINS.md`.
 - **Published documentation:** a published space is readable by anyone who can reach the server, without signing in. Protected spaces cannot be published, protected and hidden pages and their children are never served, responses carry `X-Robots-Tag: noindex` unless you opt in, and requests are rate limited. Publishing is a setting administrators can switch off. Do not publish anything you would not put on a public website.

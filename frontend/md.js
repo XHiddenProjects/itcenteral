@@ -200,7 +200,9 @@ function cleanNode(from, to) {
 MD.sanitize = html => {
   /* DOMPurify first (a second, independent filter that also parses the text without running anything), then our own allow-list rebuild */
   const body = DOMPurify.sanitize(String(html || ''), { RETURN_DOM: true });
-  const frag = document.createDocumentFragment(); cleanNode(body, frag); return frag;
+  const frag = document.createDocumentFragment(); cleanNode(body, frag);
+  frag.querySelectorAll('pre > code').forEach(c => { c.textContent = tidyCode(c.textContent); });
+  return frag;
 };
 MD.mount = (el, html) => { el.replaceChildren(MD.sanitize(html)); };
 
@@ -251,7 +253,17 @@ MD.bbcode = src => {
   return html.replace(/\n/g, '<br>').replace(/(<\/(?:pre|ul|ol|li|table|tr|blockquote|h[1-3]|details|div)>|<(?:ul|ol|table|tr)[^>]*>)<br>/g, '$1').replace(/\u0000(\d+)\u0000(?:<br>)?/g, (_, n) => pres[+n]);
 };
 /* the one entry point every page view uses: kind is markdown, html or bbcode (older pages without a kind are Markdown) */
-MD.docHtml = (src, kind) => kind === 'html' ? String(src || '') : kind === 'bbcode' ? MD.bbcode(src) : MD.render(src);
+/* raw HTML: what sits inside <pre><code> is code, so `<?php`, `<div>` and `&` there are shown as typed instead of being parsed as tags or comments */
+const asCode = x => x.replace(/&(?!(?:[a-z][a-z0-9]*|#\d+|#x[0-9a-f]+);)/gi, '&amp;').replace(/</g, '&lt;');
+const protectHtmlCode = src => String(src || '')
+  .replace(/(<pre\b[^>]*>\s*<code\b[^>]*>)([\s\S]*?)(<\/code>\s*<\/pre>)/gi, (_, a, b, c) => a + asCode(b) + c)
+  .replace(/(<pre\b[^>]*\bclass\s*=\s*["'][^"']*\bmermaid\b[^"']*["'][^>]*>)((?:(?!<code)[\s\S])*?)(<\/pre>)/gi, (_, a, b, c) => a + asCode(b) + c);
+/* code blocks lose the indentation they were typed with and the blank lines at the start and end */
+const tidyCode = t => { const lines = String(t).replace(/\r\n?/g, '\n').split('\n'); while (lines.length && !lines[0].trim()) lines.shift(); while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const ind = lines.filter(l => l.trim()).map(l => l.match(/^[ \t]*/)[0]); let cut = ind.length ? ind.reduce((a, b) => { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return a.slice(0, i); }) : '';
+  return lines.map(l => l.startsWith(cut) ? l.slice(cut.length) : l.trimStart()).join('\n').trim(); };
+MD.tidyCode = tidyCode;
+MD.docHtml = (src, kind) => kind === 'html' ? protectHtmlCode(src) : kind === 'bbcode' ? MD.bbcode(src) : MD.render(src);
 
 /* ---------- Prism (vendored, lazy): every language, line numbers and a button bar on each code block ---------- */
 let prismP = null;
@@ -292,7 +304,7 @@ const ask = (ta, a, b, ph) => wrap(ta, a, b, ph);
 const TB_MD = [['bold', 'Bold (Ctrl+B)', t => wrap(t, '**')], ['italic', 'Italic (Ctrl+I)', t => wrap(t, '*')], ['code', 'Inline code', t => wrap(t, '`', '`', 'code')], null,
   ['H1', 'Heading 1', t => linePrefix(t, '# ')], ['H2', 'Heading 2', t => linePrefix(t, '## ')], ['H3', 'Heading 3', t => linePrefix(t, '### ')], null,
   ['list', 'Bulleted list', t => linePrefix(t, '- ')], ['1.', 'Numbered list', t => linePrefix(t, (l, i) => `${i + 1}. ${l}`)], ['☑', 'Task list', t => linePrefix(t, '- [ ] ')], ['quote', 'Quote', t => linePrefix(t, '> ')],
-  ['alert', 'Alert box (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION])', t => insertAt(t, '> [!NOTE]\n> Text')], null,
+  ['alert', 'Alert box', t => insertAt(t, '> [!NOTE]\n> Text')], null,
   ['link', 'Link (Ctrl+K)', t => { const s = t.selectionStart, sel = t.value.slice(s, t.selectionEnd) || 'link text'; t.setRangeText(`[${sel}](https://)`, s, t.selectionEnd, 'end'); t.focus(); t.dispatchEvent(new Event('input')); }],
   ['grid', 'Table', t => insertAt(t, '| Column A | Column B |\n| --- | --- |\n| Cell | Cell |')], ['—', 'Divider', t => insertAt(t, '---')]];
 const TB_HTML = [['bold', 'Bold', t => wrap(t, '<strong>', '</strong>')], ['italic', 'Italic', t => wrap(t, '<em>', '</em>')], ['underline', 'Underline', t => wrap(t, '<u>', '</u>')], ['code', 'Inline code', t => wrap(t, '<code>', '</code>', 'code')], null,
@@ -304,7 +316,7 @@ const TB_HTML = [['bold', 'Bold', t => wrap(t, '<strong>', '</strong>')], ['ital
 const TB_BB = [['bold', 'Bold', t => wrap(t, '[b]', '[/b]')], ['italic', 'Italic', t => wrap(t, '[i]', '[/i]')], ['underline', 'Underline', t => wrap(t, '[u]', '[/u]')], ['strike', 'Strikethrough', t => wrap(t, '[s]', '[/s]')], ['code', 'Inline code', t => wrap(t, '[code]', '[/code]', 'code')], null,
   ['H1', 'Heading 1', t => wrap(t, '[h1]', '[/h1]', 'Heading')], ['H2', 'Heading 2', t => wrap(t, '[h2]', '[/h2]', 'Heading')], ['H3', 'Heading 3', t => wrap(t, '[h3]', '[/h3]', 'Heading')], null,
   ['list', 'Bulleted list', t => insertAt(t, '[list]\n[*] Item\n[*] Item\n[/list]')], ['1.', 'Numbered list', t => insertAt(t, '[list=1]\n[*] Item\n[*] Item\n[/list]')], ['quote', 'Quote', t => wrap(t, '[quote]', '[/quote]', 'Quote')],
-  ['alert', 'Alert box ([note] [tip] [warning] [important] [caution])', t => wrap(t, '[note]', '[/note]', 'Text')], null,
+  ['alert', 'Alert box', t => wrap(t, '[note]', '[/note]', 'Text')], null,
   ['link', 'Link', t => wrap(t, '[url=https://]', '[/url]', 'link text')], ['image', 'Image', t => put(t, '[img]/kb/dashboard.png[/img]')], ['color', 'Colour', t => wrap(t, '[color=red]', '[/color]')], ['center', 'Centre', t => wrap(t, '[center]', '[/center]')],
   ['grid', 'Table', t => insertAt(t, '[table]\n[tr][th]Column A[/th][th]Column B[/th][/tr]\n[tr][td]Cell[/td][td]Cell[/td][/tr]\n[/table]')], ['—', 'Divider', t => insertAt(t, '[hr]')], ['spoiler', 'Spoiler', t => wrap(t, '[spoiler=Title]', '[/spoiler]', 'Hidden text')]];
 const TOOLBARS = { markdown: TB_MD, html: TB_HTML, bbcode: TB_BB };

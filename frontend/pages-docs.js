@@ -24,7 +24,7 @@ OD.routes.docs = { title: 'Documentation', crumb: 'Knowledge', async render(el, 
 function paintSpaces(el) {
   el.innerHTML = `<div class="toolbar"><input id="dsq" data-live="doc-search" placeholder="Search all documentation…" aria-label="Search documentation" style="min-width:260px"><span class="grow"></span>
     ${OD.can('admin') ? btn('Settings', 'doc-settings', { icon: 'settings' }) : ''}${OD.can('technician') ? btn('New space', 'doc-newspace', { icon: 'plus', cls: 'primary' }) : ''}</div><div id="dsr"></div>
-    <div class="grid g3" id="dsgrid">${SPACES.map(s => `<a class="card" href="/docs/${s.id}" style="padding:16px;color:inherit;text-decoration:none"><div class="gap">${icon('book')}<b style="font-size:1.05rem">${esc(s.name)}</b><span class="grow"></span>${s.protected ? badge('locked', 'medium') : ''}</div><p class="muted" style="margin:8px 0 10px">${esc(s.description || 'No description')}</p><div class="gap wrap">${badge(s.pages + ' page' + (s.pages === 1 ? '' : 's'), 'unknown')}${badge(EDITORS[s.editor], 'low')}<span class="muted">${fmt.ago(s.updated)}</span></div></a>`).join('') || `<div class="empty card" style="grid-column:1/-1">No documentation spaces yet. ${OD.can('technician') ? 'Create one to start — for example “Runbooks” or “Network”.' : ''}</div>`}</div>`;
+    <div class="grid g3" id="dsgrid">${SPACES.map(s => `<a class="card" href="/docs/${s.id}" style="padding:16px;color:inherit;text-decoration:none"><div class="gap">${icon('book')}<b style="font-size:1.05rem">${esc(s.name)}</b><span class="grow"></span>${s.protected ? badge('locked', 'medium') : ''}${s.restricted ? badge('restricted', 'medium') : ''}</div><p class="muted" style="margin:8px 0 10px">${esc(s.description || 'No description')}</p><div class="gap wrap">${badge(s.pages + ' page' + (s.pages === 1 ? '' : 's'), 'unknown')}${badge(EDITORS[s.editor], 'low')}<span class="muted">${fmt.ago(s.updated)}</span></div></a>`).join('') || `<div class="empty card" style="grid-column:1/-1">No documentation spaces yet. ${OD.can('technician') ? 'Create one to start — for example “Runbooks” or “Network”.' : ''}</div>`}</div>`;
 }
 let dsT = null;
 OD.acts['doc-search'] = el => { clearTimeout(dsT); dsT = setTimeout(async () => {
@@ -34,13 +34,34 @@ OD.acts['doc-search'] = el => { clearTimeout(dsT); dsT = setTimeout(async () => 
   out.innerHTML = `<div class="card">${OD.table([{ h: 'Page', f: r => `<a href="/docs/${r.space_id}/${r.id}"><b>${esc(r.title)}</b></a><div class="muted">${esc(r.snippet)}</div>` }, { h: 'Space', f: r => esc(r.space_name) }, { h: 'Updated', f: r => fmt.ago(r.updated) }], rows, { empty: 'No matches. Password-protected spaces are searched only after you unlock them.' })}</div>`;
 }, 250); };
 
-function spaceModal(s) {
+
+/* ---------- who can see it ---------- */
+let ACC = null;
+const accessOptions = async () => { if (!ACC) { try { ACC = await api('/docs/access-options'); } catch (e) { ACC = { roles: [], users: [] }; } } return ACC; };
+const accessBlock = (cur, what) => {
+  const c = cur || { roles: [], users: [] }, on = !!((c.roles || []).length || (c.users || []).length);
+  const box = (n, v, lbl) => `<label class="chk" style="display:inline-flex;gap:6px;margin:3px 12px 3px 0"><input type="checkbox" name="${n}${esc(v)}" ${(n === 'ar:' ? c.roles : c.users).includes(v) ? 'checked' : ''}> ${esc(lbl)}</label>`;
+  return `<h3 class="mt">Who can see this ${what}</h3>
+    ${field('Limit to specific roles or people', 'acc_on', { type: 'checkbox', value: on, hint: 'Off means everyone with access to Documentation. Administrators can always see everything. A restricted space or page is hidden from lists and search, and can never be published.' })}
+    <div id="acc-pick" ${on ? '' : 'hidden'}><div class="muted" style="margin:6px 0 2px">Roles</div><div>${ACC.roles.map(r => box('ar:', r, r)).join('')}</div>
+    <div class="muted" style="margin:8px 0 2px">People</div><div style="max-height:140px;overflow:auto">${ACC.users.map(u => box('au:', u, u)).join('')}</div></div>`;
+};
+const readAccess = m => {
+  const f = OD.formData(m);
+  if (!f.acc_on) return { roles: [], users: [] };
+  const pick = pre => Object.keys(f).filter(k => k.startsWith(pre) && f[k]).map(k => k.slice(pre.length));
+  return { roles: pick('ar:'), users: pick('au:') };
+};
+document.addEventListener('change', e => { if (e.target && e.target.name === 'acc_on') { const b = $('#acc-pick'); if (b) b.hidden = !e.target.checked; } });
+async function spaceModal(s) {
+  await accessOptions();
   const eds = DS.editors.map(k => [k, EDITORS[k]]);
   OD.modal({ title: s ? 'Space settings' : 'New space', ok: s ? 'Save' : 'Create space', body: `${field('Name', 'name', { value: s?.name, req: true, v: 'max:80' })}${field('Description', 'description', { value: s?.description, v: 'max:300' })}
     ${field('Default editor for new pages', 'editor', { value: s?.editor || DS.default_editor, opts: eds })}
     ${DS.allow_protection ? `<h3 class="mt">Password protection</h3>${field(s?.protected ? 'New password (leave blank to keep the current one)' : 'Password (optional)', 'password', { type: 'password', v: 'min:' + DS.min_password_length, req: !s && DS.protect_new_spaces, hint: `At least ${DS.min_password_length} characters. ${lockNote}` })}${s?.protected && !DS.protect_new_spaces ? field('Remove password protection', 'remove_password', { type: 'checkbox' }) : ''}` : ''}
+    ${accessBlock(s?.access, 'space')}
     ${s && OD.can('admin') ? `<div class="mt">${btn('Delete space', 'doc-delspace', { icon: 'trash', cls: 'danger' })}</div>` : ''}`,
-  onOk: async m => { const f = OD.formData(m), body = { name: f.name, description: f.description || '', editor: f.editor, password: f.password || null, remove_password: !!f.remove_password };
+  onOk: async m => { const f = OD.formData(m), body = { name: f.name, description: f.description || '', editor: f.editor, password: f.password || null, remove_password: !!f.remove_password, access: readAccess(m) };
     if (s) { await api('/docs/spaces/' + s.id, { method: 'PUT', body }); OD.toast('Saved', 'ok'); OD.render(); } else { const r = await api('/docs/spaces', { method: 'POST', body }); OD.go('/docs/' + r.id); } } });
 }
 const slugify = n => n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
@@ -84,7 +105,7 @@ function lockScreen(el, kind, row) {
 
 /* ---------- space view ---------- */
 const kids = pid => PAGES.filter(p => (p.parent_id || null) === pid);
-const tree = (pid = null) => kids(pid).map(p => `<div><div class="tree-item ${PAGE && PAGE.id === p.id ? 'active' : ''}" data-act="doc-open" data-id="${p.id}" role="link" tabindex="0">${icon(p.protected ? 'lock' : 'file')}<span class="tw2">${esc(p.title)}</span></div>${kids(p.id).length ? `<div class="tree-kids">${tree(p.id)}</div>` : ''}</div>`).join('');
+const tree = (pid = null) => kids(pid).map(p => `<div><div class="tree-item ${PAGE && PAGE.id === p.id ? 'active' : ''}" data-act="doc-open" data-id="${p.id}" role="link" tabindex="0">${icon(p.protected ? 'lock' : p.restricted ? 'users' : 'file')}<span class="tw2">${esc(p.title)}</span></div>${kids(p.id).length ? `<div class="tree-kids">${tree(p.id)}</div>` : ''}</div>`).join('');
 async function paintSpace(el, pid) {
   try { PAGES = await api(`/docs/spaces/${SPACE.id}/pages`); }
   catch (e) { if (e.status === 423) return lockScreen(el, 'space', SPACE); throw e; }
@@ -95,11 +116,13 @@ async function paintSpace(el, pid) {
   else $('#doc-main').innerHTML = `<div class="card"><div class="bd"><h2>${esc(SPACE.name)}</h2><p class="muted">${esc(SPACE.description || '')}</p>${PAGES.length ? '<p>Choose a page on the left.</p>' : '<p>This space is empty.</p>'}</div></div>`;
 }
 
-function pageModal(parent) {
+async function pageModal(parent) {
+  await accessOptions();
   const eds = DS.editors.map(k => [k, EDITORS[k]]);
   OD.modal({ title: parent ? 'New sub-page' : 'New page', ok: 'Create page', body: `${field('Title', 'title', { req: true, v: 'max:200' })}<div class="row2">${field('Editor', 'editor', { value: SPACE.editor && DS.editors.includes(SPACE.editor) ? SPACE.editor : DS.default_editor, opts: eds })}${field('Parent page', 'parent_id', { value: parent || '', opts: [['', '— top level —'], ...PAGES.map(p => [p.id, p.title])] })}</div>${field('Tags', 'tags', { hint: 'comma separated' })}
-    ${DS.allow_protection ? field('Page password (optional)', 'password', { type: 'password', v: 'min:' + DS.min_password_length, hint: lockNote }) : ''}`,
-  onOk: async m => { const f = OD.formData(m); const r = await api('/docs/pages', { method: 'POST', body: { space_id: SPACE.id, parent_id: f.parent_id ? +f.parent_id : null, title: f.title, editor: f.editor, tags: f.tags || '', body: '', password: f.password || null } }); OD.go(`/docs/${SPACE.id}/${r.id}`); } });
+    ${DS.allow_protection ? field('Page password (optional)', 'password', { type: 'password', v: 'min:' + DS.min_password_length, hint: lockNote }) : ''}
+    ${accessBlock(null, 'page')}`,
+  onOk: async m => { const f = OD.formData(m); const r = await api('/docs/pages', { method: 'POST', body: { space_id: SPACE.id, parent_id: f.parent_id ? +f.parent_id : null, title: f.title, editor: f.editor, tags: f.tags || '', body: '', password: f.password || null, access: readAccess(m) } }); OD.go(`/docs/${SPACE.id}/${r.id}`); } });
 }
 
 async function openPage(pid) {
@@ -108,7 +131,7 @@ async function openPage(pid) {
   catch (e) { if (e.status === 423) { const row = PAGES.find(p => p.id === pid) || { id: pid, title: 'This page' }; return lockScreen(main, 'page', row); } throw e; }
   history.replaceState({}, '', `/docs/${SPACE.id}/${pid}`); $('#page-title').textContent = PAGE.title; $('#dtree').innerHTML = tree() || '';
   const can = OD.can('technician'), th = DS.mermaid_theme;
-  main.innerHTML = `<div class="doc-head"><input class="title" id="dtitle" value="${esc(PAGE.title)}" aria-label="Page title" maxlength="200" ${can ? '' : 'readonly'}>${PAGE.protected ? badge('locked', 'medium') : ''}${badge(EDITORS[PAGE.editor], 'low')}</div>
+  main.innerHTML = `<div class="doc-head"><input class="title" id="dtitle" value="${esc(PAGE.title)}" aria-label="Page title" maxlength="200" ${can ? '' : 'readonly'}>${PAGE.restricted ? badge('restricted', 'medium') : ''}${PAGE.protected ? badge('locked', 'medium') : ''}${badge(EDITORS[PAGE.editor], 'low')}</div>
     <div class="toolbar"><input id="dtags" value="${esc(PAGE.tags)}" placeholder="tags, comma separated" aria-label="Tags" style="min-width:200px" ${can ? '' : 'readonly'}><span class="savestate" id="savestate" role="status">v${PAGE.version} · ${esc(PAGE.author)} · ${fmt.ago(PAGE.updated)}</span><span class="grow"></span>
       ${can ? btn('Save', 'doc-save', { icon: 'save', cls: 'primary' }) + btn('Sub-page', 'doc-newsub', { icon: 'plus' }) : ''}${btn('History', 'doc-history', { icon: 'history' })}${DS.allow_export ? btn('Export', 'doc-export', { icon: 'download' }) : ''}${can ? btn('', 'doc-pageset', { icon: 'settings', extra: 'aria-label="Page settings" title="Page settings"' }) : ''}</div><div id="dedit"></div>`;
   const host = $('#dedit'), mark = () => { if (!DIRTY) { dirty(true); setSave('Unsaved changes'); } if (DS.autosave && can) { clearTimeout(saveT); saveT = setTimeout(() => save(true), 2500); } };
@@ -139,10 +162,11 @@ Object.assign(OD.acts, {
       onOk: m => { const f = OD.formData(m).fmt; if (f === 'src') return OD.saveBlob(new Blob([body], { type: 'text/plain' }), t + '.' + ext);
         const box = document.createElement('div'); box.append(MD.sanitize(MD.docHtml(body, kind)));
         OD.saveBlob(new Blob([`<!doctype html><meta charset="utf-8"><title>${esc(PAGE.title)}</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem}pre{background:#f4f4f4;padding:1rem;overflow:auto}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 10px}blockquote{border-left:4px solid #888;margin-left:0;padding-left:1rem;color:#555}</style><h1>${esc(PAGE.title)}</h1>${box.innerHTML}`], { type: 'text/html' }), t + '.html'); } }); },
-  'doc-pageset': () => {
+  'doc-pageset': async () => {
+    await accessOptions();
     const opts = [['', '— top level —'], ...PAGES.filter(p => p.id !== PAGE.id).map(p => [p.id, p.title])];
-    OD.modal({ title: 'Page settings', ok: 'Save', body: `${field('Location', 'parent_id', { value: PAGE.parent_id || '', opts })}${DS.allow_protection ? `<h3 class="mt">Password protection</h3>${field(PAGE.protected ? 'New password (blank keeps the current one)' : 'Password', 'password', { type: 'password', v: 'min:' + DS.min_password_length, hint: lockNote })}${PAGE.protected ? field('Remove password', 'remove_password', { type: 'checkbox' }) : ''}` : ''}${SPACE.published ? field('Hide from the published site', 'hide_public', { type: 'checkbox', value: PAGE.hide_public, hint: 'Use for drafts or internal notes in a published space. Its sub-pages are hidden too.' }) : ''}<div class="mt">${btn('Delete page', 'doc-delpage', { icon: 'trash', cls: 'danger' })}</div>`,
-      onOk: async m => { const f = OD.formData(m); PAGE.parent_id = f.parent_id ? +f.parent_id : null; await api('/docs/pages/' + PAGE.id, { method: 'PUT', body: payload({ password: f.password || null, remove_password: !!f.remove_password, hide_public: SPACE.published ? !!f.hide_public : PAGE.hide_public }) }); dirty(false); OD.toast('Saved', 'ok'); PAGES = await api(`/docs/spaces/${SPACE.id}/pages`); openPage(PAGE.id); } });
+    OD.modal({ title: 'Page settings', ok: 'Save', body: `${field('Location', 'parent_id', { value: PAGE.parent_id || '', opts })}${DS.allow_protection ? `<h3 class="mt">Password protection</h3>${field(PAGE.protected ? 'New password (blank keeps the current one)' : 'Password', 'password', { type: 'password', v: 'min:' + DS.min_password_length, hint: lockNote })}${PAGE.protected ? field('Remove password', 'remove_password', { type: 'checkbox' }) : ''}` : ''}${SPACE.published ? field('Hide from the published site', 'hide_public', { type: 'checkbox', value: PAGE.hide_public, hint: 'Use for drafts or internal notes in a published space. Its sub-pages are hidden too.' }) : ''}${accessBlock(PAGE.access, 'page')}<div class="mt">${btn('Delete page', 'doc-delpage', { icon: 'trash', cls: 'danger' })}</div>`,
+      onOk: async m => { const f = OD.formData(m); PAGE.parent_id = f.parent_id ? +f.parent_id : null; await api('/docs/pages/' + PAGE.id, { method: 'PUT', body: payload({ password: f.password || null, remove_password: !!f.remove_password, access: readAccess(m), hide_public: SPACE.published ? !!f.hide_public : PAGE.hide_public }) }); dirty(false); OD.toast('Saved', 'ok'); PAGES = await api(`/docs/spaces/${SPACE.id}/pages`); openPage(PAGE.id); } });
   },
   'doc-delpage': () => OD.confirm(`Delete “${PAGE.title}”? Its sub-pages move up one level.`, async () => { await api('/docs/pages/' + PAGE.id, { method: 'DELETE' }); OD.closeModals(); dirty(false); OD.go('/docs/' + SPACE.id); }, { ok: 'Delete page' }),
 });

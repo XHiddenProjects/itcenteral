@@ -1,0 +1,8 @@
+{
+  "id": "ticket-sla",
+  "name": "Ticket SLA watch",
+  "version": "1.0.0",
+  "description": "Adds a Ticket SLA page that lists open tickets that have waited longer than the target for their priority (urgent 4 h, high 8 h, normal 24 h, low 72 h by default; administrators can change the targets). Read-only: it never edits tickets. Runs only if an administrator allows Python plugins and enables it.",
+  "author": "ITCenteral",
+  "ui": { "scripts": ["sla.js"] }
+}

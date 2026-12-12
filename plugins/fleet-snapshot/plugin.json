@@ -1,0 +1,8 @@
+{
+  "id": "fleet-snapshot",
+  "name": "Fleet snapshot",
+  "version": "1.0.0",
+  "description": "Adds a one-screen summary of your devices: how many are online, offline or unknown, a count per operating system and the devices that need attention. Browser-only; it reads the device list you can already see.",
+  "author": "ITCenteral",
+  "ui": { "scripts": ["snapshot.js"] }
+}

@@ -146,7 +146,8 @@ MIGRATIONS = [
     ("devices", "agent_token_hash", "TEXT"), ("devices", "agent_uid", "TEXT"), ("devices", "agent_version", "TEXT"), ("devices", "agent_seen", "REAL"), ("devices", "cleanup_done", "INTEGER"), ("agent_jobs", "file", "TEXT"), ("agent_jobs", "beat", "REAL"), ("agent_jobs", "tail", "TEXT"),
     ("backup_runs", "progress", "TEXT"), ("backup_runs", "pct", "REAL"), ("backup_runs", "updated", "REAL"),
     ("doc_spaces", "slug", "TEXT"), ("doc_spaces", "published", "INTEGER DEFAULT 0"), ("doc_spaces", "published_at", "REAL"),
-    ("doc_spaces", "pub_index", "INTEGER DEFAULT 0"), ("doc_pages", "hide_public", "INTEGER DEFAULT 0"),
+    ("doc_spaces", "pub_index", "INTEGER DEFAULT 0"), ("doc_pages", "access", "TEXT"), ("doc_spaces", "access", "TEXT"),
+    ("doc_pages", "hide_public", "INTEGER DEFAULT 0"),
 ]
 
 

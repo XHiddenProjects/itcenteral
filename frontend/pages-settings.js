@@ -215,14 +215,26 @@ Object.assign(OD.acts, {
 });
 
 /* ============================================================ plugins */
+let PL = { page: 1, size: 10, rows: [] };
+const PL_COLS = [{ h: 'Plugin', f: x => `<b>${esc(x.name)}</b> <span class="muted">v${esc(x.version)}</span><div class="muted">${esc(x.description)}</div>` }, { h: 'Provides', f: x => [x.ui ? badge('interface', 'low') : '', x.themes.length ? badge(x.themes.length + ' theme' + (x.themes.length > 1 ? 's' : ''), 'low') : '', x.hooks.length ? badge(x.hooks.length + ' hook' + (x.hooks.length > 1 ? 's' : ''), 'low') : '', x.has_python ? badge('python', 'high') : ''].join(' ') }, { h: 'Source', f: x => esc(x.origin) },
+      { h: 'Enabled', f: x => `<label class="chk" style="margin:0"><input type="checkbox" data-change="pl-toggle" data-id="${esc(x.id)}" ${x.enabled ? 'checked' : ''} aria-label="Enable ${esc(x.name)}"></label>`, cls: 'center' }, { h: '', cls: 'right', f: x => x.origin === 'user' ? btn('', 'pl-del', { id: x.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Remove"' }) : '' }];
+function paintPlugins() {
+  const el = $('#pl-body'); if (!el) return;
+  const total = PL.rows.length, pages = Math.max(1, Math.ceil(total / PL.size));
+  PL.page = Math.min(Math.max(1, PL.page), pages);
+  el.innerHTML = table(PL_COLS, PL.rows.slice((PL.page - 1) * PL.size, PL.page * PL.size), { empty: 'No plugins found.' }) + (total > 5 ? `<div style="padding:10px 14px">${OD.pager({ page: PL.page, pages, total, size: PL.size }, 'pl-page', [5, 10, 25, 50])}</div>` : '');
+}
 PANES.plugins = async p => {
   const r = await api('/plugins');
+  PL.rows = r.plugins; PL.page = 1;
   p.innerHTML = `<div class="banner warn">${icon('alert')}<div><b>Plugins run with the privileges of this app.</b> Browser plugins can read everything you can see; Python plugins run on the server. Install only code you trust. Python plugins are off unless an administrator allows them below.</div></div>
-    <div class="grid">${card('Installed plugins', table([{ h: 'Plugin', f: x => `<b>${esc(x.name)}</b> <span class="muted">v${esc(x.version)}</span><div class="muted">${esc(x.description)}</div>` }, { h: 'Provides', f: x => [x.ui ? badge('interface', 'low') : '', x.themes.length ? badge(x.themes.length + ' theme' + (x.themes.length > 1 ? 's' : ''), 'low') : '', x.hooks.length ? badge(x.hooks.length + ' hook' + (x.hooks.length > 1 ? 's' : ''), 'low') : '', x.has_python ? badge('python', 'high') : ''].join(' ') }, { h: 'Source', f: x => esc(x.origin) },
-      { h: 'Enabled', f: x => `<label class="chk" style="margin:0"><input type="checkbox" data-change="pl-toggle" data-id="${esc(x.id)}" ${x.enabled ? 'checked' : ''} aria-label="Enable ${esc(x.name)}"></label>`, cls: 'center' }, { h: '', cls: 'right', f: x => x.origin === 'user' ? btn('', 'pl-del', { id: x.id, cls: 'sm danger', icon: 'trash', extra: 'aria-label="Remove"' }) : '' }], r.plugins, { empty: 'No plugins found.' }), { flush: true, actions: `<label class="btn primary" style="cursor:pointer">${icon('upload')} Install .zip<input type="file" id="plzip" accept=".zip" data-change="pl-install" style="display:none"></label>` })}
+    <div class="grid">${card('Installed plugins', '<div id="pl-body"></div>', { flush: true, actions: `<label class="btn primary" style="cursor:pointer">${icon('upload')} Install .zip<input type="file" id="plzip" accept=".zip" data-change="pl-install" style="display:none"></label>` })}
     ${card('Python plugins', `<label class="chk"><input type="checkbox" data-change="pl-py" ${r.allow_python ? 'checked' : ''}> <span>Allow enabled plugins to run Python code on this server</span></label><p class="hint">Installing from the browser never accepts Python files — a plugin with server code must be copied by an administrator into <code class="mono">${esc(r.dir)}</code>. Plugin folders with <code>plugin.json</code> add pages, themes, styles and hooks; see docs/PLUGINS.md.</p>`)}</div>`;
+  paintPlugins();
 };
 Object.assign(OD.acts, {
+  'pl-page': el => { PL.page = +el.dataset.page || 1; paintPlugins(); },
+  'pl-page-size': el => { PL.size = +el.value; PL.page = 1; paintPlugins(); },
   'pl-toggle': async el => { await api(`/plugins/${el.dataset.id}/enabled`, { method: 'PUT', body: { enabled: el.checked } }); OD.toast(el.checked ? 'Enabled — reloading to apply' : 'Disabled — reloading to apply', 'ok'); setTimeout(() => location.reload(), 900); },
   'pl-py': async el => { if (el.checked && !confirm('Python plugins run with full access to this server and its data. Allow them?')) { el.checked = false; return; } await api('/plugins/allow-python', { method: 'PUT', body: { allow: el.checked } }); OD.toast('Saved', 'ok'); },
   'pl-del': el => OD.confirm('Remove this plugin and its files?', async () => { await api('/plugins/' + el.dataset.id, { method: 'DELETE' }); OD.toast('Removed — reloading', 'ok'); setTimeout(() => location.reload(), 800); }, { ok: 'Remove' }),

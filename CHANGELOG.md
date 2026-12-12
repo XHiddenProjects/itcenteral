@@ -3,6 +3,17 @@
 All notable changes to ITCenteral are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.4] - 2026-12-12
+
+### Added
+- **Documentation access restrictions.** A space or a single page can be limited to chosen roles and/or named people (Space settings, Page settings, New page). A restriction on a page covers its sub-pages, administrators always see everything, and a page's author keeps access to their own page. Restricted spaces and pages are hidden from lists, search and version history, answer 403 when opened directly, show a "restricted" badge, and can never be published.
+- Five more plugins: **Automatic device tags** (adds `os:<family>` to new devices), **Ticket SLA watch** (overdue open tickets by priority, admin-editable targets), **Documentation activity** (recently saved pages, filtered by what you may see), **Fleet snapshot** (device counts by status and OS) and **Scratchpad** (private notes kept in your own browser). The **Settings → Plugins** list is paginated (5, 10, 25 or 50 per page). Lists in the Ticket SLA, Doc activity and Fleet snapshot pages are paginated (10 per page). The Python-backed plugins still need administrators to allow Python plugins.
+
+### Fixed
+- HTML editor: a code block such as `<pre><code class="language-php"><?php echo "test" ?></code></pre>` rendered as an empty box because the browser treated `<?php` as a comment. Code inside `<pre><code>` is now shown exactly as typed.
+- Code blocks in the Markdown, HTML and BBCode editors are trimmed, so they no longer start or end with empty lines (and common indentation is removed).
+- The alert-box toolbar button is now called "Alert box" in every editor.
+
 ## [1.0.3] - 2026-12-12
 
 ### Added
@@ -428,6 +439,7 @@ First release.
 - macOS installers are built for Apple Silicon only, and installers are unsigned unless signing secrets are configured.
 
 
+[1.0.4]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.4
 [1.0.3]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.3
 [1.0.2]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.2
 [1.0.1]: https://github.com/XHiddenProjects/itcenteral/releases/tag/v1.0.1

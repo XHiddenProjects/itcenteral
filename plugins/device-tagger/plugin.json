@@ -1,0 +1,8 @@
+{
+  "id": "device-tagger",
+  "name": "Automatic device tags",
+  "version": "1.0.0",
+  "description": "Adds an os:<family> tag (for example os:linux) to every device that is added or enrolled, so you can filter by platform. Never removes or changes tags you set yourself. Runs only if an administrator allows Python plugins and enables it.",
+  "author": "ITCenteral",
+  "hooks": ["device.created", "device.enrolled"]
+}

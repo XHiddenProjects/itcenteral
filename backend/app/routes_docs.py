@@ -7,7 +7,7 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import db, hooks, security
+from . import roles, db, hooks, security
 from .deps import log, now
 from .security import current_user, require
 
@@ -116,7 +116,62 @@ def _page(pid: int) -> dict:
     return p
 
 
+# --------------------------------------------------------------------------- who may see a space or page
+# `access` is {"roles": [...], "users": [...]}. Empty means everyone who can use documentation. Administrators always have access (so nobody
+# can lock the team out), a page's author keeps access to it, and a restriction on a page also covers the pages below it.
+def _acl(raw) -> dict:
+    try:
+        a = json.loads(raw) if isinstance(raw, str) and raw else (raw or {})
+    except ValueError:
+        a = {}
+    return {"roles": [str(x) for x in (a.get("roles") or [])], "users": [str(x) for x in (a.get("users") or [])]}
+
+
+def _restricted(raw) -> bool:
+    a = _acl(raw)
+    return bool(a["roles"] or a["users"])
+
+
+def _in_acl(user: dict, raw, author: str | None = None) -> bool:
+    a = _acl(raw)
+    if not (a["roles"] or a["users"]):
+        return True
+    return (roles.effective_level(user["role"]) >= 3 and user["role"] in roles.BUILTIN) or user["role"] in a["roles"] or user["username"] in a["users"] or (bool(author) and author == user["username"])
+
+
+def can_see(user: dict, space: dict, page: dict | None = None, by_id: dict | None = None) -> bool:
+    if not _in_acl(user, space.get("access")):
+        return False
+    depth = 0
+    while page and depth < 50:
+        if not _in_acl(user, page.get("access"), page.get("author")):
+            return False
+        pid = page.get("parent_id")
+        page = (by_id or {}).get(pid) if by_id is not None else (db.one("SELECT * FROM doc_pages WHERE id=?", (pid,)) if pid else None)
+        depth += 1
+    return True
+
+
+class AccessIn(BaseModel):
+    roles: list[str] = Field(default_factory=list, max_length=50)
+    users: list[str] = Field(default_factory=list, max_length=200)
+
+
+def _check_access_in(a: AccessIn) -> str | None:
+    for r in a.roles:
+        if not roles.is_valid_role(r):
+            raise HTTPException(400, f"Unknown role: {r}")
+    for u in a.users:
+        if not db.one("SELECT 1 FROM users WHERE username=?", (u,)):
+            raise HTTPException(400, f"Unknown user: {u}")
+    if not a.roles and not a.users:
+        return None
+    return json.dumps({"roles": sorted(set(a.roles)), "users": sorted(set(a.users))})
+
+
 def _require_access(request: Request, user: dict, space: dict, page: dict | None = None) -> None:
+    if not can_see(user, space, page):
+        raise HTTPException(403, "You do not have access to this " + ("page" if page else "space"))
     if space["pw_hash"] and not _unlocked(request, user, "space", space["id"]):
         raise _locked("This space is password protected")
     if page and page["pw_hash"] and not _unlocked(request, user, "page", page["id"]):
@@ -135,7 +190,7 @@ def _check_pw(pw: str | None) -> str:
 def _pub_space(s: dict) -> dict:
     n = db.one("SELECT COUNT(*) n FROM doc_pages WHERE space_id=?", (s["id"],))["n"]
     return {"id": s["id"], "name": s["name"], "description": s["description"], "icon": s["icon"], "editor": s["editor"],
-            "protected": bool(s["pw_hash"]), "pages": n, "updated": s["updated"],
+            "protected": bool(s["pw_hash"]), "restricted": _restricted(s.get("access")), "access": _acl(s.get("access")), "pages": n, "updated": s["updated"],
             "published": bool(s.get("published")), "slug": s.get("slug"), "published_at": s.get("published_at"), "pub_index": bool(s.get("pub_index"))}
 
 
@@ -177,11 +232,19 @@ class SpaceIn(BaseModel):
     editor: Literal["markdown", "html", "bbcode"] = "markdown"
     password: Optional[str] = Field(None, max_length=200)
     remove_password: bool = False
+    access: Optional["AccessIn"] = None
+
+
+@router.get("/access-options")
+def access_options(user: dict = Depends(require("technician"))):
+    """The roles and people a restriction can name."""
+    return {"roles": [r for r in roles.BUILTIN] + [r["name"] for r in db.q("SELECT name FROM roles ORDER BY name COLLATE NOCASE")],
+            "users": [u["username"] for u in db.q("SELECT username FROM users WHERE disabled=0 ORDER BY username COLLATE NOCASE")]}
 
 
 @router.get("/spaces")
 def spaces(user: dict = Depends(current_user)):
-    return [_pub_space(s) for s in db.q("SELECT * FROM doc_spaces ORDER BY name COLLATE NOCASE")]
+    return [_pub_space(s) for s in db.q("SELECT * FROM doc_spaces ORDER BY name COLLATE NOCASE") if can_see(user, s)]
 
 
 @router.post("/spaces")
@@ -189,7 +252,8 @@ def add_space(body: SpaceIn, user: dict = Depends(require("technician"))):
     if settings()["protect_new_spaces"] and not body.password:
         raise HTTPException(400, "New spaces must be password protected (documentation settings)")
     sid = db.insert("doc_spaces", name=body.name, description=body.description, icon=body.icon, editor=body.editor,
-                    pw_hash=_check_pw(body.password) if body.password else None, created=now(), updated=now())
+                    pw_hash=_check_pw(body.password) if body.password else None, created=now(), updated=now(),
+                    access=_check_access_in(body.access) if body.access else None)
     log(user, "docs_space_create", body.name)
     return {"id": sid}
 
@@ -208,8 +272,13 @@ def edit_space(sid: int, body: SpaceIn, request: Request, user: dict = Depends(r
         if s.get("published"):  # a password and a public address contradict each other: the password wins
             vals["published"] = 0
             hooks.emit("docs.unpublished", {"space_id": sid, "name": s["name"], "reason": "password set"})
+    if body.access is not None:
+        vals["access"] = _check_access_in(body.access)
+        if vals["access"] and s.get("published"):  # a restricted space cannot also be public
+            vals["published"] = 0
+            hooks.emit("docs.unpublished", {"space_id": sid, "name": s["name"], "reason": "access restricted"})
     db.update("doc_spaces", sid, **vals)
-    log(user, "docs_space_edit", body.name)
+    log(user, "docs_space_edit", body.name, "access changed" if body.access is not None else "")
     return {"ok": True}
 
 
@@ -253,7 +322,7 @@ def unlock_page(pid: int, body: UnlockIn, user: dict = Depends(current_user)):
 # --------------------------------------------------------------------------- pages
 def _meta(p: dict) -> dict:
     return {"id": p["id"], "space_id": p["space_id"], "parent_id": p["parent_id"], "title": p["title"], "position": p["position"],
-            "tags": p["tags"], "editor": p["editor"], "protected": bool(p["pw_hash"]), "author": p["author"],
+            "tags": p["tags"], "editor": p["editor"], "protected": bool(p["pw_hash"]), "restricted": _restricted(p.get("access")), "access": _acl(p.get("access")), "author": p["author"],
             "updated": p["updated"], "version": p["version"], "hide_public": bool(p.get("hide_public"))}
 
 
@@ -261,7 +330,9 @@ def _meta(p: dict) -> dict:
 def pages(sid: int, request: Request, user: dict = Depends(current_user)):
     s = _space(sid)
     _require_access(request, user, s)
-    return [_meta(p) for p in db.q("SELECT * FROM doc_pages WHERE space_id=? ORDER BY COALESCE(parent_id,0), position, title COLLATE NOCASE", (sid,))]
+    rows = db.q("SELECT * FROM doc_pages WHERE space_id=? ORDER BY COALESCE(parent_id,0), position, title COLLATE NOCASE", (sid,))
+    by_id = {r["id"]: r for r in rows}
+    return [_meta(p) for p in rows if can_see(user, s, p, by_id)]
 
 
 @router.get("/pages/{pid}")
@@ -277,6 +348,7 @@ def get_page(pid: int, request: Request, user: dict = Depends(current_user)):
 
 class PageIn(BaseModel):
     hide_public: Optional[bool] = None
+    access: Optional[AccessIn] = None
     space_id: Optional[int] = None
     parent_id: Optional[int] = None
     title: str = Field(min_length=1, max_length=200)
@@ -324,7 +396,7 @@ def add_page(body: PageIn, request: Request, user: dict = Depends(require("techn
     pid = db.insert("doc_pages", space_id=s["id"], parent_id=body.parent_id, title=body.title, body=body.body,
                     blocks=json.dumps(body.blocks) if body.blocks is not None else None, editor=body.editor, tags=body.tags, position=pos,
                     pw_hash=_check_pw(body.password) if body.password else None, author=user["username"], created=now(), updated=now(),
-                    hide_public=int(bool(body.hide_public)))
+                    hide_public=int(bool(body.hide_public)), access=_check_access_in(body.access) if body.access else None)
     db.update("doc_spaces", s["id"], updated=now())
     log(user, "docs_page_create", body.title)
     hooks.emit("docs.saved", {"page_id": pid, "title": body.title, "space_id": s["id"], "new": True})
@@ -348,6 +420,9 @@ def edit_page(pid: int, body: PageIn, request: Request, user: dict = Depends(req
         vals["position"] = body.position
     if body.hide_public is not None:
         vals["hide_public"] = int(body.hide_public)
+    if body.access is not None:
+        vals["access"] = _check_access_in(body.access)
+        log(user, "docs_page_access", p["title"], "restricted" if vals["access"] else "opened to everyone")
     if body.remove_password:
         vals["pw_hash"] = None
     elif body.password:
@@ -407,8 +482,10 @@ def search(q: str, request: Request, user: dict = Depends(current_user)):
         return []
     like = f"%{q}%"
     out = []
-    for p in db.q("""SELECT p.*, s.name space_name, s.pw_hash s_pw FROM doc_pages p JOIN doc_spaces s ON s.id=p.space_id
+    for p in db.q("""SELECT p.*, s.name space_name, s.pw_hash s_pw, s.access s_access FROM doc_pages p JOIN doc_spaces s ON s.id=p.space_id
                      WHERE p.title LIKE ? OR p.body LIKE ? OR p.tags LIKE ? ORDER BY p.updated DESC LIMIT 100""", (like, like, like)):
+        if not can_see(user, {"access": p["s_access"]}, p):
+            continue
         if p["s_pw"] and not _unlocked(request, user, "space", p["space_id"]):
             continue
         if p["pw_hash"] and not _unlocked(request, user, "page", p["id"]):
@@ -454,6 +531,8 @@ def publish_space(sid: int, body: PublishIn, request: Request, user: dict = Depe
         raise HTTPException(403, "Publishing is turned off in the documentation settings")
     s = _space(sid)
     _require_access(request, user, s)
+    if _restricted(s.get("access")):
+        raise HTTPException(400, "A space with restricted access cannot be published (a public space is readable by everyone). Remove the restriction first.")
     if s["pw_hash"]:
         raise HTTPException(400, "A password-protected space cannot be published. Remove its password first (a public space is readable by everyone).")
     slug = valid_slug(body.slug or s.get("slug") or slugify(s["name"]))
@@ -478,7 +557,7 @@ def unpublish_space(sid: int, request: Request, user: dict = Depends(require("te
 
 def published_space(slug: str) -> dict | None:
     s = db.one("SELECT * FROM doc_spaces WHERE slug=? AND published=1 AND pw_hash IS NULL", (slug,))
-    return s
+    return None if s and _restricted(s.get("access")) else s
 
 
 def public_pages(space_id: int) -> list[dict]:
@@ -487,7 +566,7 @@ def public_pages(space_id: int) -> list[dict]:
     by_id = {r["id"]: r for r in rows}
 
     def ok(r: dict, depth: int = 0) -> bool:
-        if r["pw_hash"] or r.get("hide_public"):
+        if r["pw_hash"] or r.get("hide_public") or _restricted(r.get("access")):
             return False
         pid = r["parent_id"]
         return pid is None or (depth < 50 and pid in by_id and ok(by_id[pid], depth + 1))

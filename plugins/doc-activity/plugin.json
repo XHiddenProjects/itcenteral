@@ -1,0 +1,9 @@
+{
+  "id": "doc-activity",
+  "name": "Documentation activity",
+  "version": "1.0.0",
+  "description": "Adds a Doc activity page with the most recently created and edited documentation pages. Pages you are not allowed to see (password or role restrictions) never appear. Runs only if an administrator allows Python plugins and enables it.",
+  "author": "ITCenteral",
+  "hooks": ["docs.saved"],
+  "ui": { "scripts": ["activity.js"] }
+}
